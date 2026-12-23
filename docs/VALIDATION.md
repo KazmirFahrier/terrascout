@@ -36,6 +36,11 @@ Settings were tuned on seeds 200 to 299 and checked on seeds 100 to 199. The pub
 * The control benchmark did not pass the measured speed to the controller, and it compared the heading with a direction that was no longer the direction to the goal. The reported 2 percent overshoot came from that.
 * The default suite had five missions. It now has one hundred, in parallel processes.
 
+### Computing time
+
+* A Hybrid A* mission took 17 to 19 seconds on some hosted CI machines, above the 15 second limit of the runtime test. Three changes more than halve the time: segment checks skip trees outside the segment's bounding box, the particle filter works through one tree at a time in contiguous memory, and the SLAM filter no longer repeats its covariance cleanup or uses a singular value decomposition to judge small matrices.
+* The complete reproduction was repeated after these changes. Every archived value except the time measurements and the provenance record is identical to the run before them.
+
 ### Known open points
 
 * Contacts still happen. The rover only backs away along a straight line, so a tree row or the orchard boundary can stop it while the worker keeps coming, as in seeds 2 and 272. A worker can also approach through the blind wedge behind it.

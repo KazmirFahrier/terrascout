@@ -8,7 +8,7 @@
     "collisions": 0,
     "path_length_m": 70.2006707135093,
     "mission_time_s": 97.94999999999658,
-    "wall_time_s": 6.121987585999705,
+    "wall_time_s": 2.509175886999401,
     "tracker_count": 1,
     "mapped_landmarks": 92,
     "slam_landmarks": 92,
@@ -70,13 +70,13 @@
     "localization_max_prior_position_error_m": 4.960173644210169,
     "localization_max_prior_heading_error_deg": 29.94647870511568,
     "scheduler_max_optimality_gap_percent": 0.0,
-    "scheduler_max_wall_time_ms": 37.451217000125325,
+    "scheduler_max_wall_time_ms": 31.36890499990841,
     "resource_scheduler_layouts": 50,
     "resource_scheduler_max_optimality_gap_percent": 0.0,
-    "resource_scheduler_max_wall_time_ms": 11.333258999911777,
+    "resource_scheduler_max_wall_time_ms": 15.122696000616997,
     "planner_mean_wall_time_ms": {
-      "grid_astar": 8.060628170028394,
-      "hybrid_astar": 235.3860421249874
+      "grid_astar": 8.6270138500322,
+      "hybrid_astar": 65.69850219502769
     },
     "planner_cases": 200,
     "planner_own_route_cases": 123,
@@ -105,7 +105,7 @@
     ],
     "end_to_end_total_collisions": 0,
     "end_to_end_mean_pose_error_m": 0.0869290227784022,
-    "end_to_end_max_wall_time_s": 29.796113501000036,
+    "end_to_end_max_wall_time_s": 15.183233552999809,
     "stress_modes": [
       {
         "scenario": "grid_truth",
@@ -115,7 +115,7 @@
         "mean_success_rate": 0.6666666666666666,
         "total_collisions": 1,
         "mean_localization_error_m": 0.0,
-        "mean_wall_time_s": 3.977650113666338,
+        "mean_wall_time_s": 2.1608821216665697,
         "max_scheduler_drops": 0
       },
       {
@@ -126,7 +126,7 @@
         "mean_success_rate": 0.6666666666666666,
         "total_collisions": 1,
         "mean_localization_error_m": 0.07431089052038123,
-        "mean_wall_time_s": 3.6684270660001252,
+        "mean_wall_time_s": 1.9768072959999092,
         "max_scheduler_drops": 0
       },
       {
@@ -137,7 +137,7 @@
         "mean_success_rate": 1.0,
         "total_collisions": 0,
         "mean_localization_error_m": 0.07318027204813553,
-        "mean_wall_time_s": 5.914492082666584,
+        "mean_wall_time_s": 2.686308566666412,
         "max_scheduler_drops": 0
       },
       {
@@ -148,7 +148,7 @@
         "mean_success_rate": 1.0,
         "total_collisions": 0,
         "mean_localization_error_m": 0.05712771147563719,
-        "mean_wall_time_s": 9.730848563333288,
+        "mean_wall_time_s": 4.3261509173329005,
         "max_scheduler_drops": 0
       }
     ]
@@ -161,8 +161,8 @@
     "reproduce_summary_json": "artifacts/reproduce_summary.json"
   },
   "provenance": {
-    "git_revision": "63d1d3f99ac4fc6da23c62162abf342ff64388ab",
-    "source_sha256": "b92f780862a0715d8230efc3371d57d934421277dd8901ab7f1d64aa9084005c",
+    "git_revision": "a75fde3b5ad5811823fc0bd56609c36e3b973a29",
+    "source_sha256": "229ad7cdc3a44cddd08eb5a70d53ebff17e0179f4b08c9bb31929af5c1f935d6",
     "working_tree_dirty": false,
     "python": "3.12.3",
     "platform": "Linux-6.18.44-fc-v5705-x86_64-with-glibc2.39",
