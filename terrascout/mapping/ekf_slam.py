@@ -23,15 +23,20 @@ from terrascout.sim.world import LocalLidarDetection
 class EkfSlamConfig:
     """Noise and association settings for EKF-SLAM."""
 
-    motion_linear_sigma: float = 0.05
-    motion_angular_sigma: float = 0.03
-    range_sigma: float = 0.08
-    bearing_sigma: float = 0.03
+    # Per 0.05 s tick. Together with the measurement noise these keep the claimed uncertainty
+    # close to the real error (NEES) with the simulator's slip, encoder, and gyro errors.
+    motion_linear_sigma: float = 0.006
+    motion_angular_sigma: float = 0.002
+    range_sigma: float = 0.03
+    bearing_sigma: float = 0.01
     association_gate_m: float = 0.8
     mahalanobis_gate: float = 9.21
     innovation_gate: float = 1.5
     max_landmarks: int = 160
     max_updates_per_scan: int = 16
+    # The start pose is supplied, so the map frame is known almost exactly.
+    initial_position_sigma_m: float = 0.01
+    initial_heading_sigma_rad: float = 0.005
 
 
 class EkfSlam:
@@ -40,7 +45,13 @@ class EkfSlam:
     def __init__(self, initial_pose: Pose2D, config: EkfSlamConfig | None = None) -> None:
         self.config = config or EkfSlamConfig()
         self.mean = np.array([initial_pose.x, initial_pose.y, initial_pose.theta], dtype=float)
-        self.covariance = np.diag([0.20, 0.20, 0.08]).astype(float)
+        self.covariance = np.diag(
+            [
+                self.config.initial_position_sigma_m**2,
+                self.config.initial_position_sigma_m**2,
+                self.config.initial_heading_sigma_rad**2,
+            ]
+        ).astype(float)
         self.landmark_observations: list[int] = []
 
     @property
@@ -133,13 +144,34 @@ class EkfSlam:
     def _append_landmark(self, detection: LocalLidarDetection) -> None:
         if self.landmark_count >= self.config.max_landmarks:
             return
+        # g(pose, z) places the landmark. Its Jacobians carry both the pose uncertainty and the
+        # measurement noise into the new block, and correlate the landmark with the whole state.
+        heading = float(self.mean[2] + detection.bearing_rad)
+        pose_jacobian = np.array(
+            [
+                [1.0, 0.0, -detection.range_m * sin(heading)],
+                [0.0, 1.0, detection.range_m * cos(heading)],
+            ]
+        )
+        measurement_jacobian = np.array(
+            [
+                [cos(heading), -detection.range_m * sin(heading)],
+                [sin(heading), detection.range_m * cos(heading)],
+            ]
+        )
         landmark_xy = self._detection_to_global(detection)
         old_n = len(self.mean)
         self.mean = np.concatenate([self.mean, landmark_xy])
 
+        cross_covariance = pose_jacobian @ self.covariance[:3, :]
         new_covariance = np.zeros((old_n + 2, old_n + 2), dtype=float)
         new_covariance[:old_n, :old_n] = self.covariance
-        new_covariance[old_n:, old_n:] = np.eye(2, dtype=float) * 0.50
+        new_covariance[old_n:, :old_n] = cross_covariance
+        new_covariance[:old_n, old_n:] = cross_covariance.T
+        new_covariance[old_n:, old_n:] = (
+            pose_jacobian @ self.covariance[:3, :3] @ pose_jacobian.T
+            + measurement_jacobian @ self._measurement_noise() @ measurement_jacobian.T
+        )
         self.covariance = new_covariance
         self.landmark_observations.append(1)
 

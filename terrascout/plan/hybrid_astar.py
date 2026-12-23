@@ -44,6 +44,8 @@ class HybridAStarPlanner:
         self.world = world
         self.config = config or HybridPlannerConfig()
         self.grid_planner = GridAStarPlanner(world, self.config.grid)
+        # How the latest route was found: "connector", "search", "grid_fallback" or "blocked".
+        self.last_outcome = "blocked"
 
     def plan(
         self,
@@ -63,9 +65,11 @@ class HybridAStarPlanner:
         if not self.grid_planner.segment_is_safe(
             start, start, predicted_workers
         ) or not self.grid_planner.segment_is_safe(goal_pose, goal_pose, predicted_workers):
+            self.last_outcome = "blocked"
             return []
         direct = self._analytic_connector(start, goal_pose, blocked)
         if direct is not None:
+            self.last_outcome = "connector"
             return direct
         start_key = self._key(start)
         if not self._is_free(start_key, blocked):
@@ -86,12 +90,14 @@ class HybridAStarPlanner:
             if self._reached(current_pose, goal_pose) and self._connector_segment_free(
                 current_pose, goal_pose, blocked
             ):
+                self.last_outcome = "search"
                 return self._reconstruct(came_from, poses, current_key, goal_pose)
             if hypot(goal_pose.x - current_pose.x, goal_pose.y - current_pose.y) <= (
                 self.config.analytic_expansion_distance_m
             ):
                 connector = self._analytic_connector(current_pose, goal_pose, blocked)
                 if connector is not None:
+                    self.last_outcome = "search"
                     prefix = self._reconstruct(came_from, poses, current_key, current_pose)
                     return self._sparsify([*prefix[:-1], *connector])
 
@@ -133,21 +139,6 @@ class HybridAStarPlanner:
         x, y = self.grid_planner._to_cell(pose.x, pose.y)
         heading = int(round((wrap_angle(pose.theta) + pi) / (2.0 * pi) * self.config.heading_bins))
         return x, y, heading % self.config.heading_bins
-
-    def _pose_from_key(self, key: tuple[int, int, int], theta_hint: float | None = None) -> Pose2D:
-        point = self.grid_planner._to_point(key[0], key[1])
-        theta = theta_hint
-        if theta is None:
-            theta = (key[2] / self.config.heading_bins) * 2.0 * pi - pi
-        return Pose2D(point.x, point.y, wrap_angle(theta))
-
-    def _nearest_free_state(
-        self,
-        key: tuple[int, int, int],
-        blocked: NDArray[np.bool_],
-    ) -> tuple[int, int, int]:
-        x, y = self.grid_planner._nearest_free((key[0], key[1]), blocked)
-        return x, y, key[2]
 
     def _is_free(self, key: tuple[int, int, int], blocked: NDArray[np.bool_]) -> bool:
         x, y, _ = key
@@ -203,6 +194,7 @@ class HybridAStarPlanner:
         predicted_workers: Iterable[tuple[int, float, float]],
     ) -> list[Pose2D]:
         points = self.grid_planner.plan(start, Point2D(goal.x, goal.y), predicted_workers)
+        self.last_outcome = "grid_fallback" if points else "blocked"
         poses: list[Pose2D] = []
         prev = start
         for point in points:

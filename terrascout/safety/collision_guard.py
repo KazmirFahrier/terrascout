@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import hypot, isfinite
+from math import cos, hypot, isfinite, sin
 
 from terrascout.sim.geometry import Point2D, Pose2D
 from terrascout.sim.world import LidarDetection
@@ -24,11 +24,19 @@ class SafetyDecision:
 class SafetySupervisor:
     """Slow or stop the rover when perceived workers are too close."""
 
-    def __init__(self, stop_radius_m: float = 1.25, slow_radius_m: float = 2.4) -> None:
+    def __init__(
+        self,
+        stop_radius_m: float = 1.25,
+        slow_radius_m: float = 2.4,
+        retreat_speed_mps: float = 0.6,
+    ) -> None:
         if stop_radius_m <= 0.0 or slow_radius_m <= stop_radius_m:
             raise ValueError("Expected 0 < stop_radius_m < slow_radius_m")
+        if not isfinite(retreat_speed_mps) or retreat_speed_mps < 0.0:
+            raise ValueError("Retreat speed must be finite and nonnegative")
         self.stop_radius_m = stop_radius_m
         self.slow_radius_m = slow_radius_m
+        self.retreat_speed_mps = retreat_speed_mps
 
     def supervise(
         self,
@@ -63,6 +71,33 @@ class SafetySupervisor:
             intervened=scale < 0.999,
             stopped=scale == 0.0,
         )
+
+    def retreat(
+        self,
+        pose: Pose2D,
+        worker_detections: list[LidarDetection],
+        predicted_workers: list[tuple[int, float, float]],
+    ) -> tuple[float, float]:
+        """Return equal wheel speeds that open the distance to the nearest perceived worker.
+
+        A parked rover was still walked into. The rover drives straight ahead or straight back,
+        whichever leads away, and stays put if that would approach another worker in the slow
+        zone. It cannot see a person in the blind wedge behind it. The caller must still check
+        the motion against the known map.
+        """
+
+        offsets = [(det.x - pose.x, det.y - pose.y) for det in worker_detections if det.kind == "worker"]
+        offsets.extend((x - pose.x, y - pose.y) for _, x, y in predicted_workers)
+        nearby = [offset for offset in offsets if hypot(*offset) < self.slow_radius_m]
+        if not nearby:
+            return 0.0, 0.0
+        ahead = [dx * cos(pose.theta) + dy * sin(pose.theta) for dx, dy in nearby]
+        nearest = min(range(len(nearby)), key=lambda index: hypot(*nearby[index]))
+        direction = -1.0 if ahead[nearest] > 0.0 else 1.0
+        if any(direction * distance_m > 0.0 for distance_m in ahead):
+            return 0.0, 0.0
+        speed = direction * self.retreat_speed_mps
+        return speed, speed
 
     def _scale_for_clearance(self, clearance_m: float) -> float:
         if clearance_m <= self.stop_radius_m:

@@ -65,6 +65,25 @@ class EkfSlamTest(unittest.TestCase):
                 np.testing.assert_allclose(slam.covariance, expected, rtol=1e-12, atol=1e-12)
                 np.testing.assert_array_equal(slam.covariance[3:, 3:], prior[3:, 3:])
 
+    def test_new_landmark_covariance_matches_monte_carlo(self) -> None:
+        rng = np.random.default_rng(5)
+        slam = EkfSlam(Pose2D(1.0, 2.0, 0.6))
+        factor = np.array([[0.05, 0.0, 0.0], [0.02, 0.04, 0.0], [0.01, -0.01, 0.03]])
+        slam.covariance = factor @ factor.T
+        slam.update([LocalLidarDetection(range_m=6.0, bearing_rad=-0.4, kind="tree")])
+
+        samples = 200_000
+        poses = np.array([1.0, 2.0, 0.6]) + rng.normal(size=(samples, 3)) @ factor.T
+        ranges = 6.0 + rng.normal(scale=slam.config.range_sigma, size=samples)
+        angles = poses[:, 2] - 0.4 + rng.normal(scale=slam.config.bearing_sigma, size=samples)
+        x = poses[:, 0] + ranges * np.cos(angles)
+        y = poses[:, 1] + ranges * np.sin(angles)
+        sampled = np.cov(np.column_stack([poses, x, y]), rowvar=False)
+
+        self.assertEqual(slam.covariance.shape, (5, 5))
+        np.testing.assert_allclose(slam.covariance, slam.covariance.T, atol=1e-12)
+        np.testing.assert_allclose(slam.covariance, sampled, atol=4e-4)
+
     def test_ekf_slam_accumulates_landmarks_and_reduces_uncertainty(self) -> None:
         world = OrchardWorld(ScenarioConfig(rows=4, trees_per_row=7, worker_count=0, random_seed=4))
         pose = Pose2D(5.0, 5.0, 0.8)
@@ -109,10 +128,19 @@ class EkfSlamTest(unittest.TestCase):
     def test_slam_benchmark_reports_pose_and_landmark_accuracy(self) -> None:
         rows = run_slam_benchmark(seeds=[7])
 
-        self.assertGreaterEqual(rows[0].landmark_count, 120)
-        self.assertLess(rows[0].final_pose_error_m, 0.20)
-        self.assertLess(rows[0].mean_landmark_error_m, 0.30)
-        self.assertLess(rows[0].p95_landmark_error_m, 0.35)
+        row = rows[0]
+        self.assertGreaterEqual(row.landmark_count, 120)
+        self.assertLess(row.final_pose_error_m, 0.20)
+        self.assertLess(row.mean_landmark_error_m, 0.30)
+        self.assertLess(row.p95_landmark_error_m, 0.35)
+        self.assertLess(row.max_pose_error_m, 1.0)
+        # The first route crossed about 38 trees and received perfect wheel data.
+        self.assertTrue(row.route_completed)
+        self.assertEqual(row.tree_contacts, 0)
+        self.assertGreater(row.dead_reckoning_error_m, 20.0 * row.mean_pose_error_m)
+        # An overconfident filter has a NEES far above 3, a useless covariance is far below it.
+        self.assertGreater(row.mean_nees, 0.3)
+        self.assertLess(row.mean_nees, 7.8)
 
 
 if __name__ == "__main__":

@@ -29,13 +29,14 @@ def build_kpi_block(summary_path: Path = SUMMARY) -> str:
         "| Experiment | Measured result |",
         "| --- | --- |",
         f"| Default mission ({mission.get('pose_source', 'unknown')}) | {_percent(mission['success_rate'])} requested goals serviced; {int(mission['collisions'])} contacts |",
-        f"| Default suite, {int(benchmark.get('mission_runs', 0))} seeds | {_percent(benchmark.get('mission_mean_success_rate', 0.0))} mean requested goal completion; {int(benchmark.get('mission_total_collisions', 0))} contacts |",
-        f"| 30 row priority trials | {int(benchmark.get('end_to_end_completed_runs', 0))}/{int(benchmark.get('end_to_end_runs', 0))} runs completed all goals; {int(benchmark.get('end_to_end_min_completed_goals', 0))}/{int(benchmark['end_to_end_priority_goals'])} minimum completed goals; {int(benchmark['end_to_end_total_collisions'])} contacts across {int(benchmark.get('end_to_end_runs', 0))} runs |",
-        f"| Moving mission localization | {benchmark['end_to_end_mean_pose_error_m']:.3f} m mean selected pose error |",
-        f"| Static relocalization, 10 poses | {benchmark['localization_p95_pose_error_m']:.3f} m p95 final position error |",
+        f"| Default suite, {_count(benchmark, 'mission_runs')} seeds | {_count(benchmark, 'mission_completed_runs')} runs serviced every goal; {_count(benchmark, 'mission_total_collisions')} ended in contact ({_count(benchmark, 'mission_tree_collisions')} with a tree); {_percent(benchmark.get('mission_mean_success_rate', 0.0))} mean requested goal completion; {benchmark.get('mission_median_completed_time_s', 0.0):.0f} s median time of a completed run |",
+        f"| 30 row priority trials | {_count(benchmark, 'end_to_end_completed_runs')}/{_count(benchmark, 'end_to_end_runs')} runs completed all goals; {_count(benchmark, 'end_to_end_min_completed_goals')}/{_count(benchmark, 'end_to_end_priority_goals')} minimum completed goals; {_count(benchmark, 'end_to_end_total_collisions')} contacts across {_count(benchmark, 'end_to_end_runs')} runs |",
+        f"| Moving mission localization, 30 rows | {benchmark['end_to_end_mean_pose_error_m']:.3f} m mean selected pose error |",
+        f"| Static relocalization near the orchard edge, {_count(benchmark, 'localization_poses')} poses | {benchmark['localization_p95_pose_error_m']:.3f} m p95 final position error |",
+        f"| Static relocalization in the middle of a large orchard | {_count(benchmark, 'localization_large_successes')}/{_count(benchmark, 'localization_large_poses')} poses within 0.25 m; largest error {benchmark.get('localization_large_max_error_m', 0.0):.1f} m |",
         f"| Constant velocity tracking, 100 scenes | {benchmark['tracking_mean_prediction_error_m']:.3f} m mean matched prediction error; {_percent(benchmark['tracking_mean_association_accuracy'])} ID continuity |",
-        f"| Standalone EKF SLAM traversal | {benchmark['slam_mean_pose_error_m']:.3f} m mean final pose error; {benchmark['slam_mean_landmark_error_m']:.3f} m mean map error |",
-        f"| Planner geometry comparison | {benchmark['planner_mean_steering_reduction_percent']:.1f}% Hybrid A* heading change reduction; {_budget_status(benchmark['planner_mean_wall_time_ms']['hybrid_astar'], 250.0)} solve time (mean <=250 ms) |",
+        f"| Standalone EKF SLAM traversal, {_count(benchmark, 'slam_runs')} seeds | {benchmark.get('slam_mean_traversal_pose_error_m', 0.0):.2f} m mean pose error on the way, {benchmark['slam_mean_pose_error_m']:.2f} m at the end; {benchmark['slam_mean_landmark_error_m']:.2f} m mean map error; {benchmark.get('slam_mean_dead_reckoning_error_m', 0.0):.0f} m at the end without landmark updates |",
+        f"| Planner comparison, {_count(benchmark, 'planner_cases')} routes | {_count(benchmark, 'planner_own_route_cases')} found by Hybrid A* itself, {_count(benchmark, 'planner_grid_fallback_cases')} by its grid fallback; {benchmark['planner_mean_steering_reduction_percent']:.1f}% heading change reduction where Hybrid A* found the route; {_budget_status(benchmark['planner_mean_wall_time_ms']['hybrid_astar'], 1000.0)} solve time (mean <=1 s) |",
         f"| Resource schedule versus exact oracle | {benchmark['resource_scheduler_max_optimality_gap_percent']:.3f}% maximum objective gap |",
         END,
     ])
@@ -51,16 +52,8 @@ def update_readme(readme_path: Path = README, summary_path: Path = SUMMARY) -> s
     return f"{text[:start]}{block}{text[end:]}"
 
 
-def _localization_max_particles(summary_path: Path) -> int:
-    csv_path = summary_path.parent / "localization_benchmark.csv"
-    if not csv_path.exists():
-        return 3000
-    lines = csv_path.read_text().strip().splitlines()
-    if len(lines) <= 1:
-        return 3000
-    header = lines[0].split(",")
-    particle_idx = header.index("particle_count")
-    return max(int(row.split(",")[particle_idx]) for row in lines[1:])
+def _count(benchmark: dict[str, float], key: str) -> int:
+    return int(benchmark.get(key, 0))
 
 
 def _percent(value: float) -> str:

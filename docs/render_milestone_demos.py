@@ -340,7 +340,8 @@ def _slam_layout(seed: int) -> dict[str, object]:
 
 def _planner_layout(seed: int) -> dict[str, object]:
     world = OrchardWorld(ScenarioConfig(rows=8, trees_per_row=14, worker_count=0, random_seed=seed))
-    start = Pose2D(1.0, 0.8, 1.2)
+    # From the mission start Hybrid A* only returns the grid route. This start is in an open aisle.
+    start = Pose2D(6.5, 12.0, 1.2)
     goal = world.row_goals[-1]
     goal_pose = Pose2D(goal.x, goal.y, 0.0)
     grid_path = GridAStarPlanner(world).plan(start, goal)

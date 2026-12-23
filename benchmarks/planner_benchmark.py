@@ -16,13 +16,16 @@ def run(output: Path = Path("artifacts/planner_benchmark.csv")) -> list[PlannerB
 
 def main() -> None:
     rows = run()
-    grid_mean = sum(row.wall_time_ms for row in rows if row.planner == "grid_astar") / 5.0
-    hybrid_mean = sum(row.wall_time_ms for row in rows if row.planner == "hybrid_astar") / 5.0
-    grid_effort = sum(row.steering_effort_rad for row in rows if row.planner == "grid_astar") / 5.0
-    hybrid_effort = sum(row.steering_effort_rad for row in rows if row.planner == "hybrid_astar") / 5.0
+    grid = {(row.seed, row.case): row for row in rows if row.planner == "grid_astar"}
+    hybrid = {(row.seed, row.case): row for row in rows if row.planner == "hybrid_astar"}
+    own = [key for key, row in hybrid.items() if row.outcome in {"connector", "search"}]
+    grid_effort = sum(grid[key].steering_effort_rad for key in own)
+    hybrid_effort = sum(hybrid[key].steering_effort_rad for key in own)
     reduction = (grid_effort - hybrid_effort) / grid_effort if grid_effort else 0.0
     print(
-        f"grid_mean_ms={grid_mean:.2f} hybrid_mean_ms={hybrid_mean:.2f} "
+        f"cases={len(hybrid)} hybrid_own_routes={len(own)} "
+        f"grid_mean_ms={sum(row.wall_time_ms for row in grid.values()) / len(grid):.2f} "
+        f"hybrid_mean_ms={sum(row.wall_time_ms for row in hybrid.values()) / len(hybrid):.2f} "
         f"steering_reduction={reduction:.3f}"
     )
 

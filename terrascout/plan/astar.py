@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from heapq import heappop, heappush
 from math import ceil, hypot, isfinite, sqrt
 from typing import Iterable
@@ -19,6 +19,9 @@ from terrascout.sim.collision import (
 from terrascout.sim.geometry import Point2D, Pose2D
 from terrascout.sim.world import OrchardWorld
 
+# The exact diagonal cost keeps the straight-line heuristic admissible.
+SQRT_2 = sqrt(2.0)
+
 
 @dataclass(frozen=True)
 class PlannerConfig:
@@ -28,12 +31,19 @@ class PlannerConfig:
     tree_radius_m: float = ROVER_RADIUS_M + TREE_RADIUS_M + 0.2
     worker_radius_m: float = ROVER_RADIUS_M + WORKER_RADIUS_M + 0.4
     edge_margin_m: float = ROVER_RADIUS_M + 0.1
+    # Retry a failed search on a finer grid. Cell padding shrinks with the cells, so this can
+    # open a passage that is wide enough for the rover but falls between coarse cell centres.
+    retry_resolution_m: float | None = 0.2
 
     def __post_init__(self) -> None:
         for name in ("resolution_m", "tree_radius_m", "worker_radius_m", "edge_margin_m"):
             value = getattr(self, name)
             if not isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive")
+        if self.retry_resolution_m is not None and not (
+            isfinite(self.retry_resolution_m) and self.retry_resolution_m > 0
+        ):
+            raise ValueError("retry_resolution_m must be finite and positive, or None")
         if self.tree_radius_m < ROVER_RADIUS_M + TREE_RADIUS_M:
             raise ValueError("Tree inflation must cover the rover and trunk radii")
         if self.worker_radius_m < ROVER_RADIUS_M + WORKER_RADIUS_M:
@@ -50,6 +60,19 @@ class GridAStarPlanner:
         self.config = config or PlannerConfig()
         self.width_cells = int(np.ceil(world.width_m / self.config.resolution_m)) + 1
         self.height_cells = int(np.ceil(world.height_m / self.config.resolution_m)) + 1
+        self._retry: GridAStarPlanner | None = None
+        if (
+            self.config.retry_resolution_m is not None
+            and self.config.retry_resolution_m < self.config.resolution_m
+        ):
+            self._retry = GridAStarPlanner(
+                world,
+                replace(
+                    self.config,
+                    resolution_m=self.config.retry_resolution_m,
+                    retry_resolution_m=None,
+                ),
+            )
 
     def plan(
         self,
@@ -63,6 +86,17 @@ class GridAStarPlanner:
             goal, goal, workers
         ):
             return []
+        route = self._search(start, goal, workers)
+        if not route and self._retry is not None:
+            route = self._retry._search(start, goal, workers)
+        return route
+
+    def _search(
+        self,
+        start: Pose2D | Point2D,
+        goal: Point2D,
+        workers: list[tuple[int, float, float]],
+    ) -> list[Point2D]:
         blocked = self._occupancy_grid(workers)
         start_idx = self._connected_cell(start, blocked, workers)
         goal_idx = self._connected_cell(goal, blocked, workers)
@@ -159,7 +193,7 @@ class GridAStarPlanner:
     ) -> NDArray[np.bool_]:
         grid = np.zeros((self.width_cells, self.height_cells), dtype=bool)
         # A free cell represents a square, not just its centre.
-        padding = self.config.resolution_m / sqrt(2.0)
+        padding = self.config.resolution_m / SQRT_2
         xs = np.arange(self.width_cells) * self.config.resolution_m
         ys = np.arange(self.height_cells) * self.config.resolution_m
         margin = self.config.edge_margin_m
@@ -222,27 +256,16 @@ class GridAStarPlanner:
             (1, 0, 1.0),
             (0, -1, 1.0),
             (0, 1, 1.0),
-            (-1, -1, 1.414),
-            (-1, 1, 1.414),
-            (1, -1, 1.414),
-            (1, 1, 1.414),
+            (-1, -1, SQRT_2),
+            (-1, 1, SQRT_2),
+            (1, -1, SQRT_2),
+            (1, 1, SQRT_2),
         ):
             nx, ny = x + dx, y + dy
             if 0 <= nx < self.width_cells and 0 <= ny < self.height_cells and not blocked[nx, ny]:
                 if dx and dy and (blocked[x + dx, y] or blocked[x, y + dy]):
                     continue
                 yield (nx, ny), cost
-
-    def _nearest_free(self, cell: tuple[int, int], blocked: NDArray[np.bool_]) -> tuple[int, int]:
-        x, y = cell
-        if self._in_bounds(x, y) and not blocked[x, y]:
-            return cell
-        for radius in range(1, 12):
-            for nx in range(x - radius, x + radius + 1):
-                for ny in range(y - radius, y + radius + 1):
-                    if self._in_bounds(nx, ny) and not blocked[nx, ny]:
-                        return (nx, ny)
-        return (max(0, min(self.width_cells - 1, x)), max(0, min(self.height_cells - 1, y)))
 
     def _in_bounds(self, x: int, y: int) -> bool:
         return 0 <= x < self.width_cells and 0 <= y < self.height_cells

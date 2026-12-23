@@ -59,6 +59,29 @@ class SafetySupervisorTest(unittest.TestCase):
         self.assertEqual(decision.right_mps, 0.7)
         self.assertFalse(decision.intervened)
 
+    def test_retreat_moves_straight_away_from_the_nearest_worker(self) -> None:
+        supervisor = SafetySupervisor(retreat_speed_mps=0.6)
+        pose = Pose2D(0.0, 0.0, 0.0)
+
+        ahead = supervisor.retreat(pose, [LidarDetection(1.0, 0.1, "worker")], [])
+        behind = supervisor.retreat(pose, [LidarDetection(-0.9, 0.7, "worker")], [])
+        predicted = supervisor.retreat(pose, [], [(1, 1.1, 0.0)])
+
+        self.assertEqual(ahead, (-0.6, -0.6))
+        self.assertEqual(behind, (0.6, 0.6))
+        self.assertEqual(predicted, (-0.6, -0.6))
+
+    def test_retreat_stays_put_between_workers_and_without_one_nearby(self) -> None:
+        supervisor = SafetySupervisor()
+        pose = Pose2D(0.0, 0.0, 0.0)
+        front, back = LidarDetection(1.0, 0.0, "worker"), LidarDetection(-1.8, 0.0, "worker")
+
+        self.assertEqual(supervisor.retreat(pose, [front, back], []), (0.0, 0.0))
+        self.assertEqual(supervisor.retreat(pose, [LidarDetection(5.0, 0.0, "worker")], []), (0.0, 0.0))
+        self.assertEqual(supervisor.retreat(pose, [LidarDetection(0.7, 0.0, "tree")], []), (0.0, 0.0))
+        with self.assertRaises(ValueError):
+            SafetySupervisor(retreat_speed_mps=-0.1)
+
     def test_worker_dynamics_respect_rover_safety_bubble(self) -> None:
         world = OrchardWorld(ScenarioConfig(worker_count=0, random_seed=7))
         world.workers = [

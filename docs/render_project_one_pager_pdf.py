@@ -138,7 +138,7 @@ def _draw_metrics(fig: plt.Figure, rows: list[str]) -> None:
     for metric, value in selected:
         fig.text(0.06, y, metric, fontsize=8, va="top")
         fig.text(0.57, y, value, fontsize=8, fontweight="bold", va="top")
-        y -= 0.026
+        y -= 0.0225
 
 
 def _clean_line(line: str) -> str:
