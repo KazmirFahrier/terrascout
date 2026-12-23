@@ -23,15 +23,20 @@ from terrascout.sim.world import LocalLidarDetection
 class EkfSlamConfig:
     """Noise and association settings for EKF-SLAM."""
 
-    motion_linear_sigma: float = 0.05
-    motion_angular_sigma: float = 0.03
-    range_sigma: float = 0.08
-    bearing_sigma: float = 0.03
+    # Per 0.05 s tick. Together with the measurement noise these keep the claimed uncertainty
+    # close to the real error (NEES) with the simulator's slip, encoder, and gyro errors.
+    motion_linear_sigma: float = 0.006
+    motion_angular_sigma: float = 0.002
+    range_sigma: float = 0.03
+    bearing_sigma: float = 0.01
     association_gate_m: float = 0.8
     mahalanobis_gate: float = 9.21
     innovation_gate: float = 1.5
     max_landmarks: int = 160
     max_updates_per_scan: int = 16
+    # The start pose is supplied, so the map frame is known almost exactly.
+    initial_position_sigma_m: float = 0.01
+    initial_heading_sigma_rad: float = 0.005
 
 
 class EkfSlam:
@@ -40,7 +45,13 @@ class EkfSlam:
     def __init__(self, initial_pose: Pose2D, config: EkfSlamConfig | None = None) -> None:
         self.config = config or EkfSlamConfig()
         self.mean = np.array([initial_pose.x, initial_pose.y, initial_pose.theta], dtype=float)
-        self.covariance = np.diag([0.20, 0.20, 0.08]).astype(float)
+        self.covariance = np.diag(
+            [
+                self.config.initial_position_sigma_m**2,
+                self.config.initial_position_sigma_m**2,
+                self.config.initial_heading_sigma_rad**2,
+            ]
+        ).astype(float)
         self.landmark_observations: list[int] = []
 
     @property
@@ -64,7 +75,6 @@ class EkfSlam:
     def predict(self, linear_mps: float, angular_rps: float, dt: float) -> None:
         """EKF motion prediction for a unicycle model."""
 
-        self._stabilize_covariance()
         theta = float(self.mean[2])
         theta_mid = theta + 0.5 * angular_rps * dt
         self.mean[0] += linear_mps * cos(theta_mid) * dt
@@ -109,8 +119,10 @@ class EkfSlam:
         best_index: int | None = None
         best_distance = float("inf")
         best_mahalanobis = float("inf")
-        for idx, landmark in enumerate(self.landmarks()):
-            distance_m = hypot(observed[0] - landmark.x, observed[1] - landmark.y)
+        offsets = np.abs(self.mean[3:].reshape(-1, 2) - observed)
+        nearby = np.flatnonzero((offsets <= self.config.association_gate_m).all(axis=1))
+        for idx in map(int, nearby):
+            distance_m = hypot(offsets[idx, 0], offsets[idx, 1])
             if distance_m > self.config.association_gate_m:
                 continue
             measurement = self._measurement_terms(idx, detection, full_jacobian=False)
@@ -133,18 +145,39 @@ class EkfSlam:
     def _append_landmark(self, detection: LocalLidarDetection) -> None:
         if self.landmark_count >= self.config.max_landmarks:
             return
+        # g(pose, z) places the landmark. Its Jacobians carry both the pose uncertainty and the
+        # measurement noise into the new block, and correlate the landmark with the whole state.
+        heading = float(self.mean[2] + detection.bearing_rad)
+        pose_jacobian = np.array(
+            [
+                [1.0, 0.0, -detection.range_m * sin(heading)],
+                [0.0, 1.0, detection.range_m * cos(heading)],
+            ]
+        )
+        measurement_jacobian = np.array(
+            [
+                [cos(heading), -detection.range_m * sin(heading)],
+                [sin(heading), detection.range_m * cos(heading)],
+            ]
+        )
         landmark_xy = self._detection_to_global(detection)
         old_n = len(self.mean)
         self.mean = np.concatenate([self.mean, landmark_xy])
 
+        cross_covariance = pose_jacobian @ self.covariance[:3, :]
         new_covariance = np.zeros((old_n + 2, old_n + 2), dtype=float)
         new_covariance[:old_n, :old_n] = self.covariance
-        new_covariance[old_n:, old_n:] = np.eye(2, dtype=float) * 0.50
+        new_covariance[old_n:, :old_n] = cross_covariance
+        new_covariance[:old_n, old_n:] = cross_covariance.T
+        new_covariance[old_n:, old_n:] = (
+            pose_jacobian @ self.covariance[:3, :3] @ pose_jacobian.T
+            + measurement_jacobian @ self._measurement_noise() @ measurement_jacobian.T
+        )
         self.covariance = new_covariance
+        self._stabilize_covariance()
         self.landmark_observations.append(1)
 
     def _update_landmark(self, landmark_index: int, detection: LocalLidarDetection) -> None:
-        self._stabilize_covariance()
         measurement = self._measurement_terms(landmark_index, detection, full_jacobian=True)
         if measurement is None:
             return
@@ -159,7 +192,7 @@ class EkfSlam:
             innovation_covariance = h @ self.covariance @ h.T + measurement_noise
         if (
             not np.all(np.isfinite(innovation_covariance))
-            or np.linalg.cond(innovation_covariance) > 1e10
+            or not _well_conditioned(innovation_covariance)
         ):
             return
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
@@ -259,7 +292,7 @@ class EkfSlam:
             innovation_covariance = h @ covariance @ h.T + measurement_noise
         if (
             not np.all(np.isfinite(innovation_covariance))
-            or np.linalg.cond(innovation_covariance) > 1e10
+            or not _well_conditioned(innovation_covariance)
         ):
             return None
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
@@ -282,10 +315,19 @@ class EkfSlam:
         )
 
     def _stabilize_covariance(self) -> None:
-        self.covariance = np.nan_to_num(self.covariance, nan=0.0, posinf=100.0, neginf=-100.0)
-        self.covariance = np.clip(self.covariance, -100.0, 100.0)
-        self.covariance = 0.5 * (self.covariance + self.covariance.T)
-        diagonal = np.diag(self.covariance).copy()
-        diagonal[diagonal < 1e-8] = 1e-8
-        diagonal[diagonal > 100.0] = 100.0
-        np.fill_diagonal(self.covariance, diagonal)
+        covariance = np.clip(self.covariance, -100.0, 100.0)
+        if np.isnan(covariance).any():
+            covariance = np.nan_to_num(covariance, nan=0.0)
+        covariance = covariance + covariance.T
+        covariance *= 0.5
+        np.fill_diagonal(covariance, np.clip(np.diag(covariance), 1e-8, 100.0))
+        self.covariance = covariance
+
+
+def _well_conditioned(matrix: NDArray[np.float64], limit: float = 1e10) -> bool:
+    """Whether a symmetric 2x2 matrix is positive definite with a bounded condition number."""
+
+    a, b, d = float(matrix[0, 0]), float(matrix[0, 1]), float(matrix[1, 1])
+    centre, radius = 0.5 * (a + d), hypot(0.5 * (a - d), b)
+    smallest = centre - radius
+    return smallest > 0.0 and centre + radius <= limit * smallest

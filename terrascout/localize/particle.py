@@ -87,7 +87,7 @@ class ParticleLocalizer:
         theta_mid = self.particles[:, 2] + 0.5 * angular * dt
         self.particles[:, 0] += linear * np.cos(theta_mid) * dt
         self.particles[:, 1] += linear * np.sin(theta_mid) * dt
-        self.particles[:, 2] = np.array([wrap_angle(float(t)) for t in self.particles[:, 2] + angular * dt])
+        self.particles[:, 2] = (self.particles[:, 2] + angular * dt + pi) % (2.0 * pi) - pi
 
     def update(
         self,
@@ -104,12 +104,14 @@ class ParticleLocalizer:
             return
 
         landmark_xy = self._candidate_landmarks(landmarks, tree_observations, landmark_margin_m)
+        # One contiguous row per landmark: this is the largest calculation of a mission.
+        landmark_x, landmark_y = landmark_xy[:, 0, None], landmark_xy[:, 1, None]
         log_weights = np.log(self.weights + 1e-300)
         for obs in tree_observations:
             obs_global_x = self.particles[:, 0] + obs.range_m * np.cos(self.particles[:, 2] + obs.bearing_rad)
             obs_global_y = self.particles[:, 1] + obs.range_m * np.sin(self.particles[:, 2] + obs.bearing_rad)
-            residuals = np.column_stack([obs_global_x, obs_global_y])[:, None, :] - landmark_xy[None, :, :]
-            nearest_sq = np.min(np.sum(residuals**2, axis=2), axis=1)
+            residual_x, residual_y = obs_global_x - landmark_x, obs_global_y - landmark_y
+            nearest_sq = np.min(residual_x * residual_x + residual_y * residual_y, axis=0)
             log_weights += -0.5 * nearest_sq / (sigma_m**2)
 
         log_weights -= float(np.max(log_weights))

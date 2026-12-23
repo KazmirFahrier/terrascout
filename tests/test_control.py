@@ -27,7 +27,8 @@ class DriveControllerTest(unittest.TestCase):
 
         self.assertLessEqual(max(row.max_cross_track_error_m for row in rows), 0.03)
         self.assertLess(max(row.heading_settle_time_s for row in rows), 1.5)
-        self.assertLessEqual(max(row.heading_overshoot_fraction for row in rows), 0.08)
+        # A proportional heading loop without a delay must not pass the direction to the goal.
+        self.assertLessEqual(max(row.heading_overshoot_fraction for row in rows), 0.01)
 
 
 if __name__ == "__main__":

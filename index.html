@@ -738,7 +738,7 @@
 </head>
 <body>
 <div class="topbar"><div class="topbar-inner">
-  <a href="#" class="brand">TerraScout <span class="dot">●</span> v0.2.0</a>
+  <a href="#" class="brand">TerraScout <span class="dot">●</span> v0.3.0</a>
   <nav class="navlinks"><a href="#system">System</a><a href="#evidence">Evidence</a><a href="#scope">Scope</a><a href="https://github.com/KazmirFahrier/terrascout">GitHub ↗</a></nav>
 </div></div>
 <main class="wrap">
@@ -762,22 +762,22 @@
   <h2 class="section-title">From observations to <em>executed motion</em>.</h2>
   <p class="lede">One local observation frame supplies localization, tracking, and mapping. The selected pose estimate drives the rover. Simulated encoders and IMU yaw rate provide motion estimates.</p>
   <div class="meta-row">
-    <div class="meta-cell"><div class="meta-label">Planning</div><p>Grid A* and geometric Hybrid A* with obstacle inflation, checked segments, explicit path failures, and a grid fallback.</p></div>
-    <div class="meta-cell"><div class="meta-label">Control</div><p>Measured speed feedback, rotation before translation, checked lookahead, and command supervision near perceived workers.</p></div>
+    <div class="meta-cell"><div class="meta-label">Planning</div><p>Grid A* and geometric Hybrid A* with obstacle inflation, checked segments, a finer retry, explicit path failures, and a grid fallback.</p></div>
+    <div class="meta-cell"><div class="meta-label">Control</div><p>Measured speed feedback, checked lookahead along the route, and a command supervisor that slows, stops, and backs away from perceived workers.</p></div>
     <div class="meta-cell"><div class="meta-label">Resources</div><p>Priority goal scheduling with separate runtime distance, daylight, and modeled energy accounting.</p></div>
   </div>
 </section>
 <section id="evidence" style="padding:48px 0">
   <h2 class="section-title">Results with a <em>defined protocol</em>.</h2>
-  <p class="lede">The README reports the archived reference run and explains every denominator. Fresh CI runs retain CSVs, traces, environment versions, and source provenance. Incomplete missions and collisions remain visible in the results.</p>
+  <p class="lede">The README reports the archived reference run and explains every denominator: 99 of 100 default missions service every goal, and one ends in contact with a worker. Fresh CI runs retain CSVs, traces, environment versions, and source provenance. Incomplete missions and collisions remain visible in the results.</p>
   <p><a href="https://github.com/KazmirFahrier/terrascout#recorded-results">Read measured results ↗</a> · <a href="https://github.com/KazmirFahrier/terrascout/blob/main/docs/VALIDATION.md">Review the audit repairs ↗</a></p>
   <figure style="margin:32px 0"><img src="docs/mission_trace.png" alt="Recorded synthetic orchard goal service trajectory" style="width:100%;max-width:900px;border-radius:12px"><figcaption>Recorded simulation trajectory. Reaching a goal endpoint does not demonstrate crop inspection or full row coverage.</figcaption></figure>
 </section>
 <section id="scope" style="padding:48px 0">
   <h2 class="section-title">Engineering scope and <em>remaining work</em>.</h2>
   <p class="lede">This is a software portfolio project with synthetic measurements and a known tree map. Raw lidar scans and a RANSAC trunk detector are separately tested components. The mission currently uses labeled centroids with ideal object classes and no occlusion model.</p>
-  <p>Physical sensor calibration, actuator integration, crop sensing, field accuracy, and certified human safety have not been validated. A stopped rover can still be struck by an independent worker. Such contact is recorded as a failed mission.</p>
-  <p>Next steps are raw scan perception, detection failure experiments, worker encounter recovery, and calibrated hardware validation.</p>
+  <p>Physical sensor calibration, actuator integration, crop sensing, field accuracy, and certified human safety have not been validated. A stopped or retreating rover can still be struck by an independent worker. Such contact is recorded as a failed mission.</p>
+  <p>Next steps are raw scan perception, detection failure experiments, detection of a wrong pose estimate, and calibrated hardware validation.</p>
 </section>
 <section style="padding:48px 0">
   <h2 class="section-title">Reproduce the <em>experiment</em>.</h2>

@@ -15,7 +15,7 @@ from terrascout.sim.collision import (
     moving_clearance,
     segment_clearance,
 )
-from terrascout.sim.geometry import Point2D, Pose2D, distance
+from terrascout.sim.geometry import Point2D, Pose2D, distance, wrap_angle
 from terrascout.sim.rover import DifferentialDriveRover
 from terrascout.sim.sensors import EncoderSample, ImuSample, LidarScan, SensorConfig, SensorFrame
 
@@ -138,12 +138,12 @@ class OrchardWorld:
             y = float(self.rng.uniform(min(2.0, max_y), max_y))
             heading = float(self.rng.uniform(-np.pi, np.pi))
             speed = float(self.rng.uniform(0.15, 0.45))
-            workers.append(
-                MovingAgent(
-                    position=Point2D(x, y),
-                    velocity=np.array([speed * cos(heading), speed * sin(heading)]),
-                )
+            worker = MovingAgent(
+                position=Point2D(x, y),
+                velocity=np.array([speed * cos(heading), speed * sin(heading)]),
             )
+            worker.position = self._bounce_off_trunks(worker, worker.position)
+            workers.append(worker)
         return workers
 
     def step_workers(
@@ -185,7 +185,30 @@ class OrchardWorld:
                     y = avoid_pose.y + float(normal[1] * avoid_radius_m)
                     x = min(max(x, min_x), max_x)
                     y = min(max(y, min_y), max_y)
-            worker.position = Point2D(x, y)
+            worker.position = self._bounce_off_trunks(worker, Point2D(x, y))
+
+    def _bounce_off_trunks(self, worker: MovingAgent, target: Point2D) -> Point2D:
+        """Keep a worker's body outside every trunk and turn the velocity away from it."""
+
+        x, y = target.x, target.y
+        for tree in self.trees:
+            contact_m = worker.radius_m + TREE_RADIUS_M
+            if abs(tree.x - x) >= contact_m or abs(tree.y - y) >= contact_m:
+                continue
+            separation = hypot(x - tree.x, y - tree.y)
+            if separation >= contact_m:
+                continue
+            normal = (
+                np.array([x - tree.x, y - tree.y]) / separation
+                if separation > 1e-9
+                else np.array([1.0, 0.0])
+            )
+            inward_speed = float(np.dot(worker.velocity, normal))
+            if inward_speed < 0.0:
+                worker.velocity = worker.velocity - 2.0 * inward_speed * normal
+            x = tree.x + float(normal[0]) * contact_m
+            y = tree.y + float(normal[1]) * contact_m
+        return Point2D(x, y)
 
     def lidar_detections(
         self,
@@ -306,9 +329,7 @@ class OrchardWorld:
         dy = point.y - pose.y
         if hypot(dx, dy) > self.config.lidar_range_m:
             return False
-        rel = atan2(dy, dx) - pose.theta
-        rel = (rel + np.pi) % (2.0 * np.pi) - np.pi
-        return abs(rel) <= radians(135.0)
+        return abs(wrap_angle(atan2(dy, dx) - pose.theta)) <= radians(135.0)
 
     def _noisy_detection(self, point: Point2D, kind: str, sigma: float) -> LidarDetection:
         noise = self.rng.normal(0.0, sigma, size=2)
@@ -321,7 +342,7 @@ class OrchardWorld:
         bearing_noise = float(self.rng.normal(0.0, radians(0.4)))
         return LocalLidarDetection(
             range_m=max(0.0, hypot(dx, dy) + range_noise),
-            bearing_rad=atan2(dy, dx) - pose.theta + bearing_noise,
+            bearing_rad=wrap_angle(atan2(dy, dx) - pose.theta + bearing_noise),
             kind=kind,
         )
 

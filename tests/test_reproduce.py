@@ -36,6 +36,7 @@ class ReproduceSummaryTest(unittest.TestCase):
             mean_localization_error_m=0.2,
             planner="grid",
             pose_source="truth",
+            status="completed",
             scheduler_value=5.0,
             scheduler_dropped_goals=0,
             battery_remaining_m=90.0,
@@ -55,7 +56,11 @@ class ReproduceSummaryTest(unittest.TestCase):
             mission_rows=[mission],
             control_rows=[ControlBenchmarkRow(7, 0.02, 0.02, 1.0, 0.04, 1.0)],
             tracking_rows=[TrackingBenchmarkRow(7, 10, 10, 0.04, 1.0, 2.0)],
-            localization_rows=[LocalizationBenchmarkRow(7, 0.5, 5.0, 0.12, 1350, 4.0)],
+            localization_rows=[
+                LocalizationBenchmarkRow(7, 0.5, 5.0, 0.12, 1350, 4.0),
+                LocalizationBenchmarkRow(8, 0.4, 5.0, 0.02, 1350, 4.0, layout="large"),
+                LocalizationBenchmarkRow(9, 0.4, 5.0, 7.5, 1350, 4.0, layout="large"),
+            ],
             scheduler_rows=[SchedulerBenchmarkRow(7, 7, 10.0, 10.0, 0.0, 8, 5.0)],
             resource_scheduler_rows=[
                 ResourceSchedulerBenchmarkRow(7, 8, 6, 18.0, 18.0, 0.0, 50.0, 60.0, 120, 6.0)
@@ -63,6 +68,8 @@ class ReproduceSummaryTest(unittest.TestCase):
             planner_rows=[
                 PlannerBenchmarkRow(7, "grid_astar", 12, 18.5, 10.0, 8.0),
                 PlannerBenchmarkRow(7, "hybrid_astar", 8, 19.0, 4.0, 55.0),
+                PlannerBenchmarkRow(7, "grid_astar", 12, 18.5, 30.0, 8.0, case=1),
+                PlannerBenchmarkRow(7, "hybrid_astar", 12, 18.5, 30.0, 95.0, 1, "grid_fallback"),
             ],
             slam_rows=[SlamBenchmarkRow(7, 50, 1.5, 0.04, 0.08, 0.15, 2.0, 3.0)],
             end_to_end_rows=[
@@ -78,6 +85,11 @@ class ReproduceSummaryTest(unittest.TestCase):
         self.assertEqual(summary["benchmark_summary"]["control_max_cross_track_error_m"], 0.02)
         self.assertEqual(summary["benchmark_summary"]["tracking_mean_association_accuracy"], 1.0)
         self.assertEqual(summary["benchmark_summary"]["localization_p95_pose_error_m"], 0.12)
+        self.assertEqual(summary["benchmark_summary"]["localization_large_poses"], 2)
+        self.assertEqual(summary["benchmark_summary"]["localization_large_successes"], 1)
+        self.assertEqual(summary["benchmark_summary"]["localization_large_max_error_m"], 7.5)
+        self.assertEqual(summary["benchmark_summary"]["mission_status_counts"], {"completed": 1})
+        self.assertEqual(summary["benchmark_summary"]["mission_median_completed_time_s"], 12.0)
         self.assertEqual(summary["benchmark_summary"]["localization_max_prior_position_error_m"], 0.5)
         self.assertEqual(summary["benchmark_summary"]["localization_max_prior_heading_error_deg"], 5.0)
         self.assertEqual(summary["benchmark_summary"]["scheduler_max_optimality_gap_percent"], 0.0)
@@ -88,8 +100,11 @@ class ReproduceSummaryTest(unittest.TestCase):
         )
         self.assertEqual(
             summary["benchmark_summary"]["planner_mean_wall_time_ms"]["hybrid_astar"],
-            55.0,
+            75.0,
         )
+        self.assertEqual(summary["benchmark_summary"]["planner_cases"], 2)
+        self.assertEqual(summary["benchmark_summary"]["planner_own_route_cases"], 1)
+        self.assertEqual(summary["benchmark_summary"]["planner_grid_fallback_cases"], 1)
         self.assertEqual(
             summary["benchmark_summary"]["planner_mean_steering_reduction_percent"],
             60.0,

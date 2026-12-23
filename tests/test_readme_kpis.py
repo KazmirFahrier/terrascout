@@ -48,7 +48,7 @@ class ReadmeKpiTest(unittest.TestCase):
 
     def test_timing_budget_regression_changes_block(self) -> None:
         original = self.block()
-        self.summary["benchmark_summary"]["planner_mean_wall_time_ms"]["hybrid_astar"] = 251.0
+        self.summary["benchmark_summary"]["planner_mean_wall_time_ms"]["hybrid_astar"] = 1001.0
         updated = self.block()
         self.assertNotEqual(updated, original)
         self.assertIn("budget missed solve time", updated)
@@ -56,6 +56,20 @@ class ReadmeKpiTest(unittest.TestCase):
     def test_requested_goals_are_not_reported_as_completed_goals(self) -> None:
         self.summary["benchmark_summary"]["end_to_end_min_completed_goals"] = 6
         self.assertIn("6/10 minimum completed goals", self.block())
+
+    def test_suite_row_reports_contacts_and_unfinished_runs(self) -> None:
+        self.summary["benchmark_summary"].update(
+            mission_runs=100, mission_completed_runs=96, mission_total_collisions=3
+        )
+        self.assertIn("100 seeds | 96 runs serviced every goal; 3 ended in contact", self.block())
+
+    def test_relocalization_failures_are_reported(self) -> None:
+        self.summary["benchmark_summary"].update(
+            localization_large_poses=30,
+            localization_large_successes=25,
+            localization_large_max_error_m=8.8,
+        )
+        self.assertIn("25/30 poses within 0.25 m; largest error 8.8 m", self.block())
 
     def test_collision_regression_changes_block(self) -> None:
         original = self.block()

@@ -3,27 +3,39 @@
 from __future__ import annotations
 
 import csv
-from dataclasses import asdict, dataclass
+import os
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import asdict, dataclass, replace
+from functools import partial
 from itertools import permutations
 from math import atan2, cos, hypot, pi, sin
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence, TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
 
 from terrascout.control.pid import DriveController
 from terrascout.localize.particle import ParticleLocalizer
-from terrascout.mapping.ekf_slam import EkfSlam
+from terrascout.mapping.ekf_slam import EkfSlam, EkfSlamConfig
 from terrascout.plan.astar import GridAStarPlanner
 from terrascout.plan.hybrid_astar import HybridAStarPlanner
-from terrascout.runner.mission import MissionMetrics, run_mission, write_metrics_csv
+from terrascout.runner.mission import (
+    LOCALIZER_MAX_DETECTIONS,
+    LOCALIZER_SIGMA_M,
+    MissionMetrics,
+    run_mission,
+    write_metrics_csv,
+)
 from terrascout.scheduler.value_iteration import InspectionScheduler, SchedulerConfig
 from terrascout.sim.geometry import Point2D, Pose2D, distance, wrap_angle
 from terrascout.sim.rover import DifferentialDriveRover
 from terrascout.sim.world import LidarDetection, OrchardWorld, ScenarioConfig
 from terrascout.tracking.kalman import MultiObjectTracker
+
+Item = TypeVar("Item")
+Result = TypeVar("Result")
 
 
 @dataclass(frozen=True)
@@ -34,6 +46,9 @@ class PlannerBenchmarkRow:
     path_length_m: float
     steering_effort_rad: float
     wall_time_ms: float
+    case: int = 0
+    # Hybrid A* reports "connector", "search", "grid_fallback" or "blocked".
+    outcome: str = "search"
 
 
 @dataclass(frozen=True)
@@ -56,6 +71,13 @@ class SlamBenchmarkRow:
     p95_landmark_error_m: float
     covariance_trace: float
     wall_time_ms: float
+    mean_pose_error_m: float = 0.0
+    max_pose_error_m: float = 0.0
+    dead_reckoning_error_m: float = 0.0
+    mean_nees: float = 0.0
+    duration_s: float = 0.0
+    route_completed: bool = False
+    tree_contacts: int = 0
 
 
 @dataclass(frozen=True)
@@ -78,6 +100,7 @@ class LocalizationBenchmarkRow:
     final_pose_error_m: float
     particle_count: int
     wall_time_ms: float
+    layout: str = "small"
 
 
 @dataclass(frozen=True)
@@ -146,9 +169,13 @@ class StressSummaryRow:
     max_scheduler_drops: int
 
 
+DEFAULT_MISSION_SEEDS = list(range(100))
 DEFAULT_BENCHMARK_SEEDS = [2, 3, 5, 7, 11]
+PLANNER_CASES_PER_SEED = 40
 TRACKING_ACCEPTANCE_SEEDS = list(range(100))
 LOCALIZATION_ACCEPTANCE_SEEDS = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
+LARGE_LOCALIZATION_SEEDS = list(range(60))
+RELOCALIZATION_SUCCESS_M = 0.25
 SLAM_ACCEPTANCE_SEEDS = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
 DEFAULT_STRESS_SEEDS = [2, 7, 11]
 DEFAULT_ACCEPTANCE_SEEDS = [
@@ -184,13 +211,25 @@ DEFAULT_STRESS_SCENARIOS = [
 def run_mission_benchmark(
     output: Path = Path("artifacts/benchmark.csv"),
     seeds: Sequence[int] | None = None,
+    jobs: int | None = None,
 ) -> list[MissionMetrics]:
-    """Run the default deterministic mission benchmark."""
+    """Run the default mission on one hundred orchards."""
 
-    benchmark_seeds = list(seeds or DEFAULT_BENCHMARK_SEEDS)
-    metrics = [run_mission(seed=seed) for seed in benchmark_seeds]
+    metrics = _map_parallel(run_mission, list(seeds or DEFAULT_MISSION_SEEDS), jobs)
     write_metrics_csv(metrics, output)
     return metrics
+
+
+def _map_parallel(
+    function: Callable[[Item], Result], items: Sequence[Item], jobs: int | None = None
+) -> list[Result]:
+    """Run independent seeded experiments on several processor cores, in input order."""
+
+    workers = min(len(items), jobs or os.cpu_count() or 1)
+    if workers <= 1:
+        return [function(item) for item in items]
+    with ProcessPoolExecutor(workers) as pool:
+        return list(pool.map(function, items))
 
 
 def run_control_benchmark(
@@ -224,116 +263,177 @@ def run_control_benchmark(
 def run_planner_benchmark(
     output: Path = Path("artifacts/planner_benchmark.csv"),
     seeds: Sequence[int] | None = None,
+    cases: int = PLANNER_CASES_PER_SEED,
+    jobs: int | None = None,
 ) -> list[PlannerBenchmarkRow]:
-    """Compare grid A* and Hybrid A* on deterministic orchard plans."""
+    """Compare grid A* and Hybrid A* from random reachable poses to random row goals."""
 
-    rows: list[PlannerBenchmarkRow] = []
-    for seed in list(seeds or DEFAULT_BENCHMARK_SEEDS):
-        world = OrchardWorld(ScenarioConfig(rows=8, trees_per_row=14, worker_count=0, random_seed=seed))
-        start = Pose2D(1.0, 0.8, 1.2)
-        goal_point = world.row_goals[-1]
-        goal_pose = Pose2D(goal_point.x, goal_point.y, 0.0)
-
-        grid = GridAStarPlanner(world)
-        started = perf_counter()
-        grid_path = grid.plan(start, goal_point)
-        rows.append(
-            PlannerBenchmarkRow(
-                seed=seed,
-                planner="grid_astar",
-                waypoint_count=len(grid_path),
-                path_length_m=_point_length(grid_path),
-                steering_effort_rad=_point_steering_effort(grid_path, start.theta),
-                wall_time_ms=(perf_counter() - started) * 1000.0,
-            )
+    rows = [
+        row
+        for seed_rows in _map_parallel(
+            partial(_planner_rows, cases=cases), list(seeds or DEFAULT_BENCHMARK_SEEDS), jobs
         )
-
-        hybrid = HybridAStarPlanner(world)
-        started = perf_counter()
-        hybrid_path = hybrid.plan(start, goal_pose)
-        rows.append(
-            PlannerBenchmarkRow(
-                seed=seed,
-                planner="hybrid_astar",
-                waypoint_count=len(hybrid_path),
-                path_length_m=_point_length(hybrid_path),
-                steering_effort_rad=_point_steering_effort([Point2D(p.x, p.y) for p in hybrid_path], start.theta),
-                wall_time_ms=(perf_counter() - started) * 1000.0,
-            )
-        )
-
+        for row in seed_rows
+    ]
     _write_csv(rows, output)
     return rows
+
+
+def _planner_rows(seed: int, cases: int) -> list[PlannerBenchmarkRow]:
+    world = OrchardWorld(ScenarioConfig(rows=8, trees_per_row=14, worker_count=0, random_seed=seed))
+    rng = np.random.default_rng(seed + 9_000)
+    grid = GridAStarPlanner(world)
+    hybrid = HybridAStarPlanner(world)
+    rows: list[PlannerBenchmarkRow] = []
+    for case in range(cases):
+        start = _random_free_pose(world, grid, rng)
+        goal = world.row_goals[int(rng.integers(len(world.row_goals)))]
+
+        started = perf_counter()
+        grid_path = grid.plan(start, goal)
+        grid_ms = (perf_counter() - started) * 1000.0
+        started = perf_counter()
+        hybrid_path = hybrid.plan(start, Pose2D(goal.x, goal.y, 0.0))
+        hybrid_ms = (perf_counter() - started) * 1000.0
+
+        for planner, path, wall_time_ms, outcome in (
+            ("grid_astar", grid_path, grid_ms, "search" if grid_path else "blocked"),
+            (
+                "hybrid_astar",
+                [Point2D(pose.x, pose.y) for pose in hybrid_path],
+                hybrid_ms,
+                hybrid.last_outcome,
+            ),
+        ):
+            rows.append(
+                PlannerBenchmarkRow(
+                    seed=seed,
+                    planner=planner,
+                    waypoint_count=len(path),
+                    path_length_m=_point_length(path),
+                    steering_effort_rad=_point_steering_effort(path, start.theta),
+                    wall_time_ms=wall_time_ms,
+                    case=case,
+                    outcome=outcome,
+                )
+            )
+    return rows
+
+
+def _random_free_pose(
+    world: OrchardWorld, planner: GridAStarPlanner, rng: np.random.Generator
+) -> Pose2D:
+    while True:
+        pose = Pose2D(
+            float(rng.uniform(0.0, world.width_m)),
+            float(rng.uniform(0.0, world.height_m)),
+            float(rng.uniform(-pi, pi)),
+        )
+        if planner.segment_is_safe(pose, pose, clearance_margin_m=0.1):
+            return pose
 
 
 def run_slam_benchmark(
     output: Path = Path("artifacts/slam_benchmark.csv"),
     seeds: Sequence[int] | None = None,
+    jobs: int | None = None,
 ) -> list[SlamBenchmarkRow]:
-    """Run 5-minute EKF-SLAM traversals across 12x30 orchard layouts."""
+    """Drive a serpentine through 12x30 orchards with slip, encoder, and gyro errors."""
 
-    rows: list[SlamBenchmarkRow] = []
-    dt = 0.05
-    steps = int(300.0 / dt)
-    for seed in list(seeds or SLAM_ACCEPTANCE_SEEDS):
-        world = OrchardWorld(ScenarioConfig(rows=12, trees_per_row=30, worker_count=0, random_seed=seed))
-        start_pose = Pose2D(
-            world.config.width_margin_m + 0.5 * world.config.row_spacing_m,
-            1.0,
-            pi / 2.0,
-        )
-        rover = DifferentialDriveRover(pose=start_pose)
-        slam = EkfSlam(start_pose)
-        controller = DriveController.default()
-        waypoints = _slam_acceptance_waypoints(world)
-        waypoint_index = 0
-        started = perf_counter()
-        for tick in range(steps):
-            waypoint = waypoints[waypoint_index]
-            if distance(rover.pose, waypoint) < 0.8 and waypoint_index < len(waypoints) - 1:
-                waypoint_index += 1
-                waypoint = waypoints[waypoint_index]
-            left, right = controller.wheel_commands(rover.pose, waypoint, dt)
-            linear_mps = 0.5 * (left + right)
-            angular_rps = (right - left) / rover.wheel_base_m
-            rover.command(left, right)
-            rover.step(dt)
-            slam.predict(linear_mps=linear_mps, angular_rps=angular_rps, dt=dt)
-            if tick % 15 == 0:
-                slam.update(world.local_lidar_detections(rover.pose, include_workers=False))
-        mean_observations = (
-            sum(slam.landmark_observations) / len(slam.landmark_observations)
-            if slam.landmark_observations
-            else 0.0
-        )
-        landmark_errors = _landmark_errors(slam.landmarks(), world.trees)
-        rows.append(
-            SlamBenchmarkRow(
-                seed=seed,
-                landmark_count=slam.landmark_count,
-                mean_observations=mean_observations,
-                final_pose_error_m=distance(slam.pose, rover.pose),
-                mean_landmark_error_m=_mean(landmark_errors),
-                p95_landmark_error_m=percentile(landmark_errors, 95),
-                covariance_trace=float(slam.covariance.trace()),
-                wall_time_ms=(perf_counter() - started) * 1000.0,
-            )
-        )
-
+    rows = _map_parallel(_slam_row, list(seeds or SLAM_ACCEPTANCE_SEEDS), jobs)
     _write_csv(rows, output)
     return rows
 
 
-def _slam_acceptance_waypoints(world: OrchardWorld) -> list[Point2D]:
-    """Return a 5-minute serpentine traversal through a large orchard block."""
-
-    return [
-        Point2D(
-            world.config.width_margin_m + (lane + 0.5) * world.config.row_spacing_m,
-            world.height_y - 1.0 if lane % 2 == 0 else 1.0,
+def _slam_row(seed: int, dt: float = 0.05, time_limit_s: float = 600.0) -> SlamBenchmarkRow:
+    world = OrchardWorld(ScenarioConfig(rows=12, trees_per_row=30, worker_count=0, random_seed=seed))
+    start_pose = Pose2D(
+        world.config.width_margin_m + 0.5 * world.config.row_spacing_m, 1.0, pi / 2.0
+    )
+    rover = DifferentialDriveRover(pose=start_pose, slip_fraction=0.04)
+    # The landmark limit protects mission run time. Here it would only hide part of the map.
+    slam = EkfSlam(start_pose, replace(EkfSlamConfig(), max_landmarks=len(world.trees)))
+    dead_reckoning = DifferentialDriveRover(pose=start_pose)
+    controller = DriveController.default()
+    waypoints = _slam_acceptance_waypoints(world)
+    waypoint_index = tick = 0
+    speed_mps = 0.0
+    route_completed = False
+    pose_errors: list[float] = []
+    nees: list[float] = []
+    contacts: set[str] = set()
+    started = perf_counter()
+    while tick * dt < time_limit_s:
+        # The controller follows the true pose, so this measures mapping and not driving.
+        if distance(rover.pose, waypoints[waypoint_index]) < 0.3:
+            if waypoint_index == len(waypoints) - 1:
+                route_completed = True
+                break
+            waypoint_index += 1
+        left, right = controller.wheel_commands(
+            rover.pose, waypoints[waypoint_index], dt, speed_mps
         )
-        for lane in range(4)
-    ]
+        before = rover.pose
+        rover.command(left, right)
+        rover.step(dt)
+        contacts |= world.swept_contacts(before, rover.pose, [])
+        encoders = world.encoder_sample(rover, dt)
+        yaw_rate_rps = world.imu_sample(rover).yaw_rate_rps
+        speed_mps = (encoders.left_delta_m + encoders.right_delta_m) / (2.0 * dt)
+        slam.predict(speed_mps, yaw_rate_rps, dt)
+        half_turn = 0.5 * yaw_rate_rps * dead_reckoning.wheel_base_m
+        dead_reckoning.command(speed_mps - half_turn, speed_mps + half_turn)
+        dead_reckoning.step(dt)
+        if tick % 15 == 0:
+            slam.update(world.local_lidar_detections(rover.pose, include_workers=False))
+        pose_errors.append(distance(slam.pose, rover.pose))
+        nees.append(_pose_nees(slam, rover.pose))
+        tick += 1
+    landmark_errors = _landmark_errors(slam.landmarks(), world.trees)
+    return SlamBenchmarkRow(
+        seed=seed,
+        landmark_count=slam.landmark_count,
+        mean_observations=_mean(slam.landmark_observations),
+        final_pose_error_m=pose_errors[-1],
+        mean_landmark_error_m=_mean(landmark_errors),
+        p95_landmark_error_m=percentile(landmark_errors, 95),
+        covariance_trace=float(slam.covariance.trace()),
+        wall_time_ms=(perf_counter() - started) * 1000.0,
+        mean_pose_error_m=_mean(pose_errors),
+        max_pose_error_m=max(pose_errors),
+        dead_reckoning_error_m=distance(dead_reckoning.pose, rover.pose),
+        mean_nees=_mean(nees),
+        duration_s=tick * dt,
+        route_completed=route_completed,
+        tree_contacts=len(contacts),
+    )
+
+
+def _pose_nees(slam: EkfSlam, truth: Pose2D) -> float:
+    """Squared pose error in units of the claimed covariance. A consistent filter averages 3."""
+
+    error = np.array(
+        [
+            slam.mean[0] - truth.x,
+            slam.mean[1] - truth.y,
+            wrap_angle(float(slam.mean[2]) - truth.theta),
+        ]
+    )
+    return float(error @ np.linalg.solve(slam.covariance[:3, :3], error))
+
+
+def _slam_acceptance_waypoints(world: OrchardWorld) -> list[Point2D]:
+    """Drive four aisles end to end and change aisles in the headland, clear of every tree."""
+
+    bottom, top = 1.0, world.height_y - 1.0
+    waypoints: list[Point2D] = []
+    for lane in range(4):
+        x = world.config.width_margin_m + (lane + 0.5) * world.config.row_spacing_m
+        first, last = (bottom, top) if lane % 2 == 0 else (top, bottom)
+        if lane:
+            waypoints.append(Point2D(x, first))
+        waypoints.append(Point2D(x, last))
+    return waypoints
 
 
 def run_tracking_benchmark(
@@ -408,49 +508,77 @@ def run_tracking_benchmark(
 def run_localization_benchmark(
     output: Path = Path("artifacts/localization_benchmark.csv"),
     seeds: Sequence[int] | None = None,
+    large_seeds: Sequence[int] | None = None,
+    jobs: int | None = None,
 ) -> list[LocalizationBenchmarkRow]:
-    """Evaluate particle-filter relocalization from a +/-5 m, +/-30 degree prior."""
+    """Relocalize from a +/-5 m, +/-30 degree prior with the mission's filter settings.
 
-    rows: list[LocalizationBenchmarkRow] = []
-    for seed in list(seeds or LOCALIZATION_ACCEPTANCE_SEEDS):
-        started = perf_counter()
-        rng = np.random.default_rng(seed)
-        world = OrchardWorld(ScenarioConfig(rows=4, trees_per_row=6, worker_count=0, random_seed=seed))
-        truth = Pose2D(
-            x=float(rng.uniform(3.0, 8.0)),
-            y=float(rng.uniform(3.0, 10.0)),
-            theta=float(rng.uniform(-1.0, 1.0)),
-        )
-        prior_radius = float(rng.uniform(3.5, 5.0))
-        prior_angle = float(rng.uniform(-pi, pi))
-        dx = prior_radius * cos(prior_angle)
-        dy = prior_radius * sin(prior_angle)
-        dtheta = float(rng.uniform(-pi / 6.0, pi / 6.0))
-        prior = Pose2D(truth.x + dx, truth.y + dy, wrap_angle(truth.theta + dtheta))
-        localizer = ParticleLocalizer.gaussian(
-            3000,
-            mean=prior,
-            std=(2.2, 2.2, pi / 5.0),
-            seed=seed + 100,
-        )
-        detections = world.local_lidar_detections(truth, include_workers=False)
-        localizer.scan_match_reset(detections, world.trees)
-        for _ in range(5):
-            localizer.update(world.local_lidar_detections(truth, include_workers=False), world.trees)
+    The small orchard always has its edge in view. The large one is tested in the middle, where
+    a shift by one tree or one row looks almost the same.
+    """
 
-        rows.append(
-            LocalizationBenchmarkRow(
-                seed=seed,
-                prior_position_error_m=distance(prior, truth),
-                prior_heading_error_deg=abs(wrap_angle(prior.theta - truth.theta)) * 180.0 / pi,
-                final_pose_error_m=distance(localizer.estimate(), truth),
-                particle_count=len(localizer.particles),
-                wall_time_ms=(perf_counter() - started) * 1000.0,
-            )
-        )
-
+    rows = _map_parallel(
+        partial(_localization_row, layout="small"),
+        list(LOCALIZATION_ACCEPTANCE_SEEDS if seeds is None else seeds),
+        jobs,
+    )
+    rows += _map_parallel(
+        partial(_localization_row, layout="large"),
+        list(LARGE_LOCALIZATION_SEEDS if large_seeds is None else large_seeds),
+        jobs,
+    )
     _write_csv(rows, output)
     return rows
+
+
+def _localization_row(seed: int, layout: str) -> LocalizationBenchmarkRow:
+    started = perf_counter()
+    rng = np.random.default_rng(seed)
+    orchard_rows, trees_per_row = (4, 6) if layout == "small" else (30, 14)
+    world = OrchardWorld(
+        ScenarioConfig(
+            rows=orchard_rows, trees_per_row=trees_per_row, worker_count=0, random_seed=seed
+        )
+    )
+    if layout == "small":
+        x_range, y_range = (3.0, 8.0), (3.0, 10.0)
+    else:
+        x_range = (0.5 * world.width_m - 3.0, 0.5 * world.width_m + 3.0)
+        y_range = (0.5 * world.height_m - 3.5, 0.5 * world.height_m + 3.5)
+    truth = Pose2D(
+        x=float(rng.uniform(*x_range)),
+        y=float(rng.uniform(*y_range)),
+        theta=float(rng.uniform(-1.0, 1.0)),
+    )
+    prior_radius = float(rng.uniform(3.5, 5.0))
+    prior_angle = float(rng.uniform(-pi, pi))
+    prior = Pose2D(
+        truth.x + prior_radius * cos(prior_angle),
+        truth.y + prior_radius * sin(prior_angle),
+        wrap_angle(truth.theta + float(rng.uniform(-pi / 6.0, pi / 6.0))),
+    )
+    localizer = ParticleLocalizer.gaussian(
+        3000, mean=prior, std=(2.2, 2.2, pi / 5.0), seed=seed + 100
+    )
+    localizer.scan_match_reset(
+        world.local_lidar_detections(truth, include_workers=False), world.trees
+    )
+    for _ in range(5):
+        localizer.update(
+            world.local_lidar_detections(truth, include_workers=False),
+            world.trees,
+            max_detections=LOCALIZER_MAX_DETECTIONS,
+            sigma_m=LOCALIZER_SIGMA_M,
+        )
+    return LocalizationBenchmarkRow(
+        seed=seed,
+        prior_position_error_m=distance(prior, truth),
+        prior_heading_error_deg=abs(wrap_angle(prior.theta - truth.theta)) * 180.0 / pi,
+        final_pose_error_m=distance(localizer.estimate(), truth),
+        particle_count=len(localizer.particles),
+        wall_time_ms=(perf_counter() - started) * 1000.0,
+        layout=layout,
+    )
 
 
 def run_scheduler_benchmark(
@@ -548,6 +676,7 @@ def run_stress_benchmark(
     scenarios: Sequence[StressScenario] | None = None,
     detail_output: Path = Path("artifacts/stress_benchmark_detail.csv"),
     summary_output: Path = Path("artifacts/stress_benchmark_summary.csv"),
+    jobs: int | None = None,
 ) -> list[StressSummaryRow]:
     """Run deterministic stress scenarios and write detail/summary CSVs."""
 
@@ -557,15 +686,14 @@ def run_stress_benchmark(
     summary_rows: list[StressSummaryRow] = []
 
     for scenario in benchmark_scenarios:
-        metrics: list[MissionMetrics] = []
-        for seed in benchmark_seeds:
-            result = run_mission(
-                seed=seed,
-                worker_count=scenario.workers,
-                planner_kind=scenario.planner,
-                pose_source=scenario.pose_source,
-            )
-            metrics.append(result)
+        run = partial(
+            _seeded_mission,
+            worker_count=scenario.workers,
+            planner_kind=scenario.planner,
+            pose_source=scenario.pose_source,
+        )
+        metrics = _map_parallel(run, benchmark_seeds, jobs)
+        for result in metrics:
             detail = asdict(result)
             detail["scenario"] = scenario.name
             detail_rows.append(detail)
@@ -603,21 +731,22 @@ def run_end_to_end_benchmark(
     trees_per_row: int = 14,
     worker_count: int = 1,
     priority_goals: int = 10,
+    jobs: int | None = None,
 ) -> list[EndToEndBenchmarkRow]:
     """Run a 30-row priority-pass acceptance benchmark."""
 
+    run = partial(
+        _seeded_mission,
+        rows=rows,
+        trees_per_row=trees_per_row,
+        worker_count=worker_count,
+        battery_budget_m=700.0,
+        daylight_budget_s=900.0,
+        max_goals=priority_goals,
+    )
+    benchmark_seeds = list(seeds or DEFAULT_ACCEPTANCE_SEEDS)
     benchmark_rows: list[EndToEndBenchmarkRow] = []
-    for seed in list(seeds or DEFAULT_ACCEPTANCE_SEEDS):
-        metrics = run_mission(
-            seed=seed,
-            rows=rows,
-            trees_per_row=trees_per_row,
-            worker_count=worker_count,
-            max_steps=9000,
-            battery_budget_m=700.0,
-            daylight_budget_s=900.0,
-            max_goals=priority_goals,
-        )
+    for seed, metrics in zip(benchmark_seeds, _map_parallel(run, benchmark_seeds, jobs)):
         benchmark_rows.append(
             EndToEndBenchmarkRow(
                 seed=seed,
@@ -643,6 +772,10 @@ def run_end_to_end_benchmark(
     return benchmark_rows
 
 
+def _seeded_mission(seed: int, **settings: Any) -> MissionMetrics:
+    return run_mission(seed=seed, **settings)
+
+
 def _point_length(points: Sequence[Point2D | Pose2D]) -> float:
     return sum(hypot(b.x - a.x, b.y - a.y) for a, b in zip(points, points[1:]))
 
@@ -662,10 +795,6 @@ def _point_steering_effort(points: Sequence[Point2D], start_theta: float) -> flo
     return effort
 
 
-def _pose_steering_effort(poses: Sequence[Pose2D]) -> float:
-    return sum(abs(wrap_angle(b.theta - a.theta)) for a, b in zip(poses, poses[1:]))
-
-
 def _landmark_errors(estimated: Sequence[Point2D], truth: Sequence[Point2D]) -> list[float]:
     return [
         min(hypot(landmark.x - tree.x, landmark.y - tree.y) for tree in truth)
@@ -681,16 +810,24 @@ def _straight_line_cross_track_error(slip_fraction: float) -> float:
     )
     goal = Point2D(8.0, 0.0)
     dt = 0.05
+    speed_mps = 0.0
     max_cross_track = abs(rover.pose.y)
     for _ in range(180):
-        left, right = controller.wheel_commands(rover.pose, goal, dt)
+        left, right = controller.wheel_commands(rover.pose, goal, dt, speed_mps)
         rover.command(left, right)
         rover.step(dt)
+        speed_mps = 0.5 * (rover.left_velocity_mps + rover.right_velocity_mps)
         max_cross_track = max(max_cross_track, abs(rover.pose.y))
     return max_cross_track
 
 
 def _heading_step_response(slip_fraction: float) -> tuple[float, float]:
+    """Turn towards a goal at 90 degrees. Return the settling time and the relative overshoot.
+
+    The rover starts to drive before the turn is finished, so the direction to the goal moves.
+    Both values compare the heading with the current direction, not with the initial 90 degrees.
+    """
+
     controller = DriveController.default()
     rover = DifferentialDriveRover(
         pose=Pose2D(0.0, 0.0, 0.0),
@@ -698,18 +835,18 @@ def _heading_step_response(slip_fraction: float) -> tuple[float, float]:
     )
     goal = Point2D(0.0, 5.0)
     dt = 0.05
-    target_heading = pi / 2.0
-    max_heading = rover.pose.theta
-    settle_time = 5.0
-    for step in range(100):
-        left, right = controller.wheel_commands(rover.pose, goal, dt)
+    speed_mps = overshoot = settle_time = 0.0
+    for step in range(60):
+        left, right = controller.wheel_commands(rover.pose, goal, dt, speed_mps)
         rover.command(left, right)
         rover.step(dt)
-        max_heading = max(max_heading, rover.pose.theta)
-        if settle_time >= 5.0 and abs(wrap_angle(target_heading - rover.pose.theta)) < 0.035:
-            settle_time = step * dt
-    overshoot_fraction = max(0.0, max_heading - target_heading) / target_heading
-    return settle_time, overshoot_fraction
+        speed_mps = 0.5 * (rover.left_velocity_mps + rover.right_velocity_mps)
+        direction = atan2(goal.y - rover.pose.y, goal.x - rover.pose.x)
+        heading_error = wrap_angle(direction - rover.pose.theta)
+        overshoot = max(overshoot, -heading_error)
+        if abs(heading_error) >= 0.035:
+            settle_time = (step + 1) * dt
+    return settle_time, overshoot / (0.5 * pi)
 
 
 def _initial_worker_positions(rng: np.random.Generator, worker_count: int) -> NDArray[np.float64]:

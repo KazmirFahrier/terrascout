@@ -1,4 +1,4 @@
-"""End-to-end TerraScout MVP mission runner."""
+"""End-to-end TerraScout mission runner."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import csv
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from math import cos, sin, isfinite
+from math import ceil, cos, hypot, isfinite, sin
 from time import perf_counter
 
 from terrascout.control.pid import DriveController
@@ -25,6 +25,20 @@ from terrascout.sim.scenario import load_scenario_config
 from terrascout.sim.world import LidarDetection, LocalLidarDetection, OrchardWorld, ScenarioConfig
 from terrascout.sim.collision import ROVER_RADIUS_M, moving_clearance
 from terrascout.tracking.kalman import MultiObjectTracker
+
+# The centroid simulator has 0.02 m range and 0.4 degree bearing noise (about 0.06 m lateral
+# noise at maximum range). The filter uses a conservative residual scale for this model.
+LOCALIZER_SIGMA_M = 0.10
+LOCALIZER_MAX_DETECTIONS = 10
+LOOKAHEAD_M = 1.5
+LOOKAHEAD_CLEARANCE_M = 0.15
+ROUTE_SAMPLE_M = 0.2
+# Backing away must not end on the edge of the planner's keep-out zone, where no route starts.
+RETREAT_CLEARANCE_M = 0.10
+# Service starts close to the goal and continues until the estimate clearly leaves it.
+# A single radius restarted the timer whenever the estimate jittered across the boundary.
+SERVICE_START_RADIUS_M = 0.35
+SERVICE_KEEP_RADIUS_M = 0.60
 
 
 @dataclass(frozen=True)
@@ -69,6 +83,7 @@ class MissionMetrics:
     forecast_daylight_remaining_s: float = 0.0
     particle_localization_error_m: float = 0.0
     slam_localization_error_m: float = 0.0
+    safety_retreats: int = 0
     observation_model: str = "synthetic_labeled_centroids"
     worker_behavior: str = "independent"
 
@@ -87,7 +102,7 @@ def run_mission(
     rows: int = 8,
     trees_per_row: int = 14,
     worker_count: int = 1,
-    max_steps: int = 4200,
+    max_steps: int | None = None,
     dt: float = 0.05,
     planner_kind: str = "grid",
     pose_source: str = "particle",
@@ -97,11 +112,17 @@ def run_mission(
     scenario_config: ScenarioConfig | None = None,
     trace_path: Path | None = None,
 ) -> MissionMetrics:
-    """Run a complete deterministic orchard-inspection mission."""
+    """Run a complete deterministic orchard goal-service mission.
+
+    Without `max_steps`, the daylight budget alone limits the mission time.
+    """
 
     _validate_run(
         max_steps, dt, planner_kind, pose_source, battery_budget_m, daylight_budget_s, max_goals
     )
+    if max_steps is None:
+        # One spare step for the shortened last tick and one to record the final status.
+        max_steps = ceil(daylight_budget_s / dt) + 2
     started = perf_counter()
     config = scenario_config or ScenarioConfig(
         rows=rows,
@@ -154,11 +175,12 @@ def run_mission(
     path_length_m = elapsed_s = service_elapsed_s = 0.0
     selected_error_sum = particle_error_sum = slam_error_sum = 0.0
     localization_error_count = 0
-    safety_interventions = safety_stops = 0
+    safety_interventions = safety_stops = safety_retreats = 0
     min_worker_clearance_m = float("inf")
     battery_soc_min = battery.soc_fraction
     measured_speed_mps = 0.0
     status = "step_limit" if goals else "no_feasible_goals"
+    servicing = False
     trace = MissionTrace(poses=[], goals=[(goal.x, goal.y) for goal in goals], workers=[])
 
     for step in range(max_steps):
@@ -189,10 +211,12 @@ def run_mission(
             status = "sensor_fault"
             break
         if step % 5 == 0:
-            # The centroid simulator has 0.02 m range and 0.4 degree bearing
-            # noise (about 0.06 m lateral noise at maximum range). Use a
-            # conservative 0.10 m residual scale for this observation model.
-            localizer.update(local_detections, world.trees, max_detections=10, sigma_m=0.10)
+            localizer.update(
+                local_detections,
+                world.trees,
+                max_detections=LOCALIZER_MAX_DETECTIONS,
+                sigma_m=LOCALIZER_SIGMA_M,
+            )
             slam.update(local_detections)
         particle_pose, slam_pose = localizer.estimate(), slam.pose
         navigation_pose = _navigation_pose(pose_source, rover.pose, particle_pose, slam_pose)
@@ -213,9 +237,10 @@ def run_mission(
                     hybrid_path = hybrid_planner.plan(
                         navigation_pose, Pose2D(goal.x, goal.y, 0.0), predicted_workers
                     )
-                    current_path = [Point2D(pose.x, pose.y) for pose in hybrid_path]
+                    route = [Point2D(pose.x, pose.y) for pose in hybrid_path]
                 else:
-                    current_path = grid_planner.plan(navigation_pose, goal, predicted_workers)
+                    route = grid_planner.plan(navigation_pose, goal, predicted_workers)
+                current_path = _sample_route(route)
                 current_waypoint_idx = 0
                 replans += 1
                 plan_failures += int(not current_path)
@@ -226,17 +251,17 @@ def run_mission(
                 and distance(navigation_pose, current_path[current_waypoint_idx]) < 0.12
             ):
                 current_waypoint_idx += 1
-            # Follow dense hybrid samples with a checked lookahead; braking for
-            # every short sample artificially slowed the same geometric route.
-            lookahead_end = (
-                len(current_path) if planner_kind == "hybrid" else current_waypoint_idx + 1
-            )
-            for index in range(current_waypoint_idx + 1, lookahead_end):
+            # Aim at the farthest route point in reach whose straight connection keeps
+            # extra clearance. Stopping at every corner cost more time than the driving.
+            for index in range(current_waypoint_idx + 1, len(current_path)):
                 candidate = current_path[index]
-                if distance(navigation_pose, candidate) > 1.5:
+                if distance(navigation_pose, candidate) > LOOKAHEAD_M:
                     break
                 if not grid_planner.segment_is_safe(
-                    navigation_pose, candidate, predicted_workers, clearance_margin_m=0.15
+                    navigation_pose,
+                    candidate,
+                    predicted_workers,
+                    clearance_margin_m=LOOKAHEAD_CLEARANCE_M,
                 ):
                     break
                 current_waypoint_idx = index
@@ -244,23 +269,32 @@ def run_mission(
             left, right = controller.wheel_commands(
                 navigation_pose, waypoint, tick_dt, measured_speed_mps
             )
-        servicing = distance(navigation_pose, goal) < 0.35
+        servicing = distance(navigation_pose, goal) < (
+            SERVICE_KEEP_RADIUS_M if servicing else SERVICE_START_RADIUS_M
+        )
         if servicing:
             left = right = 0.0
         decision = safety.supervise(
             navigation_pose, left, right, detections, predicted_workers, observation_age_s=0.0
         )
         left, right = decision.left_mps, decision.right_mps
+        guard_margin_m = 0.0
+        if decision.stopped:
+            left, right = safety.retreat(navigation_pose, detections, predicted_workers)
+            guard_margin_m = RETREAT_CLEARANCE_M
         safety_interventions += int(decision.intervened)
         safety_stops += int(decision.stopped)
         # The known-map guard uses the selected estimate, never actual rover pose.
         proposed = DifferentialDriveRover(navigation_pose)
         proposed.command(left, right)
         projected_pose = proposed.step(tick_dt)
-        if not grid_planner.segment_is_safe(navigation_pose, projected_pose):
+        if (left or right) and not grid_planner.segment_is_safe(
+            navigation_pose, projected_pose, clearance_margin_m=guard_margin_m
+        ):
             left = right = 0.0
             current_path = []
             footprint_stops += 1
+        safety_retreats += int(decision.stopped and left != 0.0)
         # Clamp motion before integration so actual distance and energy cannot
         # exceed the remaining execution budgets, even at a partial final tick.
         rover.command(left, right)
@@ -315,6 +349,7 @@ def run_mission(
             current_path = []
             current_waypoint_idx = 0
             service_elapsed_s = 0.0
+            servicing = False
             controller.heading_pid.reset()
             controller.speed_pid.reset()
         if trace_path is not None and (step % 4 == 0 or contacts):
@@ -368,6 +403,7 @@ def run_mission(
         forecast_daylight_remaining_s=schedule.time_remaining_s,
         particle_localization_error_m=particle_error_sum / count,
         slam_localization_error_m=slam_error_sum / count,
+        safety_retreats=safety_retreats,
     )
     if trace_path is not None:
         if not trace.poses or trace.poses[-1] != (rover.pose.x, rover.pose.y, rover.pose.theta):
@@ -384,8 +420,24 @@ def run_mission(
     return metrics
 
 
+def _sample_route(corners: list[Point2D]) -> list[Point2D]:
+    """Add evenly spaced points so that lookahead can cut across a checked corner."""
+
+    route = corners[:1]
+    for start, end in zip(corners, corners[1:]):
+        count = max(1, ceil(hypot(end.x - start.x, end.y - start.y) / ROUTE_SAMPLE_M))
+        for index in range(1, count + 1):
+            fraction = index / count
+            route.append(
+                Point2D(
+                    start.x + fraction * (end.x - start.x), start.y + fraction * (end.y - start.y)
+                )
+            )
+    return route
+
+
 def _validate_run(
-    max_steps: int,
+    max_steps: int | None,
     dt: float,
     planner: str,
     pose_source: str,
@@ -397,7 +449,9 @@ def _validate_run(
         raise ValueError(f"Unsupported planner: {planner}")
     if pose_source not in {"truth", "particle", "slam"}:
         raise ValueError(f"Unsupported pose_source: {pose_source}")
-    if isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 0:
+    if max_steps is not None and (
+        isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 0
+    ):
         raise ValueError("max_steps must be a nonnegative integer")
     if not isfinite(dt) or not 0.0 < dt <= 0.1:
         raise ValueError("dt must be finite and in (0, 0.1]")
@@ -454,7 +508,7 @@ def write_metrics_csv(metrics: list[MissionMetrics], output: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the TerraScout MVP mission.")
+    parser = argparse.ArgumentParser(description="Run one TerraScout mission.")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--rows", type=int, default=8)
     parser.add_argument("--trees-per-row", type=int, default=14)
@@ -464,6 +518,9 @@ def main() -> None:
     parser.add_argument("--battery-budget-m", type=float, default=140.0)
     parser.add_argument("--daylight-budget-s", type=float, default=180.0)
     parser.add_argument("--max-goals", type=int, default=None)
+    parser.add_argument(
+        "--max-steps", type=int, default=None, help="Stop early. Default: the daylight budget."
+    )
     parser.add_argument("--scenario", type=Path, default=None)
     parser.add_argument("--trace", type=Path, default=Path("artifacts/mission_trace.json"))
     parser.add_argument("--csv", type=Path, default=None)
@@ -479,6 +536,7 @@ def main() -> None:
         battery_budget_m=args.battery_budget_m,
         daylight_budget_s=args.daylight_budget_s,
         max_goals=args.max_goals,
+        max_steps=args.max_steps,
         scenario_config=load_scenario_config(args.scenario) if args.scenario is not None else None,
         trace_path=args.trace,
     )

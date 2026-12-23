@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "terrascout"
-version = "0.2.0"
-description = "A compact autonomy demo for a crop-inspection rover in GPS-degraded orchards."
+version = "0.3.0"
+description = "A simulated orchard rover that localizes, plans, avoids workers, and services goals, with independent motion checks."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

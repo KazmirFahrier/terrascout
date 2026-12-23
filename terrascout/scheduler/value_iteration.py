@@ -20,7 +20,9 @@ class SchedulerConfig:
     discount: float = 0.97
     tolerance: float = 1e-5
     max_iterations: int = 400
-    nominal_speed_mps: float = 1.0
+    # Straight-line distance covered per second of driving, including braking and turning.
+    # Measured on seeds 200 to 299, which no published benchmark uses.
+    nominal_speed_mps: float = 0.8
     service_time_s: float = 2.0
     low_battery_penalty: float = 2.0
 
