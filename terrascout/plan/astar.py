@@ -156,11 +156,18 @@ class GridAStarPlanner:
                 and margin <= point.y <= self.world.height_m - margin
             ):
                 return False
-        if any(
-            segment_clearance(start, end, tree) <= self.config.tree_radius_m + clearance_margin_m
-            for tree in self.world.trees
-        ):
-            return False
+        # Only trees near the segment's bounding box can be too close. Skipping the others first
+        # matters, because every planner step and every shortcut runs this check.
+        reach = self.config.tree_radius_m + clearance_margin_m
+        low_x, high_x = min(start.x, end.x) - reach, max(start.x, end.x) + reach
+        low_y, high_y = min(start.y, end.y) - reach, max(start.y, end.y) + reach
+        for tree in self.world.trees:
+            if (
+                low_x <= tree.x <= high_x
+                and low_y <= tree.y <= high_y
+                and segment_clearance(start, end, tree) <= reach
+            ):
+                return False
         return all(
             segment_clearance(start, end, Point2D(x, y))
             > self.config.worker_radius_m + clearance_margin_m

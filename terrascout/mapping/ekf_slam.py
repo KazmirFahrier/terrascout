@@ -75,7 +75,6 @@ class EkfSlam:
     def predict(self, linear_mps: float, angular_rps: float, dt: float) -> None:
         """EKF motion prediction for a unicycle model."""
 
-        self._stabilize_covariance()
         theta = float(self.mean[2])
         theta_mid = theta + 0.5 * angular_rps * dt
         self.mean[0] += linear_mps * cos(theta_mid) * dt
@@ -120,8 +119,10 @@ class EkfSlam:
         best_index: int | None = None
         best_distance = float("inf")
         best_mahalanobis = float("inf")
-        for idx, landmark in enumerate(self.landmarks()):
-            distance_m = hypot(observed[0] - landmark.x, observed[1] - landmark.y)
+        offsets = np.abs(self.mean[3:].reshape(-1, 2) - observed)
+        nearby = np.flatnonzero((offsets <= self.config.association_gate_m).all(axis=1))
+        for idx in map(int, nearby):
+            distance_m = hypot(offsets[idx, 0], offsets[idx, 1])
             if distance_m > self.config.association_gate_m:
                 continue
             measurement = self._measurement_terms(idx, detection, full_jacobian=False)
@@ -173,10 +174,10 @@ class EkfSlam:
             + measurement_jacobian @ self._measurement_noise() @ measurement_jacobian.T
         )
         self.covariance = new_covariance
+        self._stabilize_covariance()
         self.landmark_observations.append(1)
 
     def _update_landmark(self, landmark_index: int, detection: LocalLidarDetection) -> None:
-        self._stabilize_covariance()
         measurement = self._measurement_terms(landmark_index, detection, full_jacobian=True)
         if measurement is None:
             return
@@ -191,7 +192,7 @@ class EkfSlam:
             innovation_covariance = h @ self.covariance @ h.T + measurement_noise
         if (
             not np.all(np.isfinite(innovation_covariance))
-            or np.linalg.cond(innovation_covariance) > 1e10
+            or not _well_conditioned(innovation_covariance)
         ):
             return
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
@@ -291,7 +292,7 @@ class EkfSlam:
             innovation_covariance = h @ covariance @ h.T + measurement_noise
         if (
             not np.all(np.isfinite(innovation_covariance))
-            or np.linalg.cond(innovation_covariance) > 1e10
+            or not _well_conditioned(innovation_covariance)
         ):
             return None
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
@@ -314,10 +315,19 @@ class EkfSlam:
         )
 
     def _stabilize_covariance(self) -> None:
-        self.covariance = np.nan_to_num(self.covariance, nan=0.0, posinf=100.0, neginf=-100.0)
-        self.covariance = np.clip(self.covariance, -100.0, 100.0)
-        self.covariance = 0.5 * (self.covariance + self.covariance.T)
-        diagonal = np.diag(self.covariance).copy()
-        diagonal[diagonal < 1e-8] = 1e-8
-        diagonal[diagonal > 100.0] = 100.0
-        np.fill_diagonal(self.covariance, diagonal)
+        covariance = np.clip(self.covariance, -100.0, 100.0)
+        if np.isnan(covariance).any():
+            covariance = np.nan_to_num(covariance, nan=0.0)
+        covariance = covariance + covariance.T
+        covariance *= 0.5
+        np.fill_diagonal(covariance, np.clip(np.diag(covariance), 1e-8, 100.0))
+        self.covariance = covariance
+
+
+def _well_conditioned(matrix: NDArray[np.float64], limit: float = 1e10) -> bool:
+    """Whether a symmetric 2x2 matrix is positive definite with a bounded condition number."""
+
+    a, b, d = float(matrix[0, 0]), float(matrix[0, 1]), float(matrix[1, 1])
+    centre, radius = 0.5 * (a + d), hypot(0.5 * (a - d), b)
+    smallest = centre - radius
+    return smallest > 0.0 and centre + radius <= limit * smallest
