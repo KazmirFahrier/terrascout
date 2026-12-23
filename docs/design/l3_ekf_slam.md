@@ -132,6 +132,28 @@ S = H Sigma H^T + Q
 The lowest-distance candidate is accepted only when `d_M <= mahalanobis_gate`. Otherwise, a new
 landmark is appended until `max_landmarks` is reached.
 
+A new landmark is placed with the inverse measurement model:
+
+```text
+phi = theta + bearing
+l = [x + range * cos(phi), y + range * sin(phi)]
+```
+
+Its covariance must carry the pose uncertainty and the measurement noise, and it must be
+correlated with everything the pose is correlated with:
+
+```text
+G_x = d l / d pose         = [[1, 0, -range * sin(phi)], [0, 1, range * cos(phi)]]
+G_z = d l / d (range, bearing) = [[cos(phi), -range * sin(phi)], [sin(phi), range * cos(phi)]]
+
+Sigma_ll = G_x Sigma_xx G_x^T + G_z Q G_z^T
+Sigma_l,state = G_x Sigma_x,state
+```
+
+Versions before 0.3.0 used a fixed variance of 0.5 square metres and no correlation. The filter
+then treated a tree and the pose it was seen from as independent and learned from the same error
+twice.
+
 Innovations larger than the configured gate or Mahalanobis threshold are rejected to avoid
 corrupting the map with row aliases or worker detections.
 
@@ -147,7 +169,7 @@ function update(detections):
     for tree detection in scan:
         landmark = best Mahalanobis-gated landmark
         if no landmark:
-            append landmark from detection
+            append landmark with the inverse model, its Jacobians, and cross-covariance
         else:
             compute range/bearing innovation
             if innovation inside gate and Mahalanobis distance inside gate:
@@ -156,9 +178,26 @@ function update(detections):
 
 ## Acceptance Evidence
 
-The SLAM benchmark simulates a deterministic traversal, compares final pose and landmark map
-against ground truth, and reports landmark count, mean/p95 landmark error, pose error, covariance
-trace, and wall time.
+The SLAM benchmark drives a serpentine through four aisles of a 12 by 30 tree orchard and changes
+aisles in the headland. The rover slips by 4 percent, and the filter predicts from the simulated
+wheel encoders and gyro. The controller follows the true pose, so the result measures mapping and
+not driving. The benchmark reports pose error along the way and at the end, map error, the drift
+of the same sensors without landmark updates, tree contacts (which must be zero), and the
+normalized estimation error squared:
+
+```text
+NEES = e^T Sigma_pose^-1 e,   e = [x_est - x, y_est - y, wrap(theta_est - theta)]
+```
+
+A filter whose claimed uncertainty matches its real error averages 3 for three pose states. It is
+sampled at every tick, because most ticks have no update and a sample taken only after updates
+would exaggerate it.
+
+The noise settings are `0.006 m` and `0.002 rad` of motion noise per tick and `0.03 m` and
+`0.01 rad` of measurement noise. The simulator's true measurement noise is 0.02 m and 0.007 rad.
+They were chosen on seeds 101 to 104, which the benchmark does not use. The earlier, larger values
+with the corrected initialization gave an average NEES near 0.05, which is a filter that claims
+far more uncertainty than it has.
 
 ## References
 

@@ -101,9 +101,15 @@ function wheel_commands(pose, waypoint, dt, measured_speed):
 
 ## Acceptance Evidence
 
-The L0 benchmark runs randomized slip trials and reports maximum cross-track error, heading
-settle time, and heading overshoot. Current acceptance tests require straight-line cross-track
-error below the project threshold and bounded heading response across seeded runs.
+The L0 benchmark runs randomized slip trials with the measured wheel speed as feedback and
+reports maximum cross-track error, heading settle time, and heading overshoot. The straight-line
+trial starts 0.02 m beside the line, so its maximum cross-track error cannot be smaller than that.
+
+The heading trial turns towards a goal at 90 degrees. The rover starts to drive before the turn is
+finished and ends a few centimetres beside the original line, so the direction to the goal moves
+to about 92 degrees. Settle time and overshoot therefore compare the heading with the current
+direction to the goal. Measured against the initial 90 degrees, the same motion looked like a
+2 percent overshoot, although the proportional heading loop never passes its target.
 
 ## References
 

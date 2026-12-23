@@ -64,7 +64,8 @@ where `R = sigma_z^2 I`.
 ## Data Association
 
 The multi-object tracker predicts all active tracks, builds all measurement-track pairs within
-`gate_m`, sorts by Euclidean distance, then greedily accepts non-conflicting nearest pairs.
+the Euclidean `gate_m` and the Mahalanobis gate, sorts them by Mahalanobis distance, then greedily
+accepts non-conflicting nearest pairs.
 Unmatched measurements create new tracks. Unmatched tracks accumulate `missed` counts and are
 removed after `max_missed` updates.
 

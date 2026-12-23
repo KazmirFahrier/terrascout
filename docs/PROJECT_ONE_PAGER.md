@@ -8,12 +8,13 @@ An orchard robotics simulation by Kazmir Fahrier. Estimated pose drives goal ser
 
 | Layer | Technique | Current implementation |
 | --- | --- | --- |
-| Control | PID feedback | Measured speed feedback and checked waypoint lookahead |
+| Control | PID feedback | Measured speed feedback and checked lookahead along every route |
 | Tracking | Kalman filter | Synthetic worker observations transformed by selected pose |
 | Localization | Particle filter | Default navigation against a known tree map |
 | Mapping | EKF SLAM | Alternate pose source and independent error reporting |
 | Planning | Grid and Hybrid A* | Inflated footprints, checked segments, explicit failures |
 | Scheduling | Exact resource search | Goal priorities and separately enforced execution budgets |
+| Safety | Command supervisor | Slows, stops, and backs away from perceived workers |
 | Evaluation | Swept contact checks | Trees, independent workers, and orchard boundaries |
 | Sensors | Synthetic observations | Local labeled centroids, encoders, and IMU yaw rate |
 
@@ -22,6 +23,8 @@ An orchard robotics simulation by Kazmir Fahrier. Estimated pose drives goal ser
 | Metric | Result |
 | --- | --- |
 | Default navigation | Particle filter |
+| Default missions, 100 seeds | 99 service every goal; 1 worker contact; 0 tree contacts |
+| Thirty row missions, 20 seeds | 20 service all ten goals; 0 contacts |
 | Goal completion | Includes all requested goals in denominator |
 | Collision evaluation | Full body and swept motion |
 | Resource accounting | Actual distance, elapsed time, modeled energy |
@@ -42,4 +45,5 @@ python -m pytest
 
 * Integrate raw scan perception and explicit detection failures.
 * Validate calibrated hardware sensors and actuators.
-* Evaluate independent worker encounters and recovery policies.
+* Detect a wrong pose estimate and revise the schedule after a delay.
+* Escape from workers around obstacles, not only straight ahead or back.

@@ -21,10 +21,10 @@ s = [visited_mask, current_position]
 `visited_mask` is a bitmask of inspected goals. `current_position` is either a goal index or the
 special start index.
 
-For resource-aware planning, the recursive search also includes coarse battery and daylight bins:
+For resource-aware planning, the search also carries the exact remaining distance and time:
 
 ```text
-s_r = [visited_mask, current_position, battery_bin, time_bin]
+s_r = [visited_mask, current_position, distance_remaining, time_remaining]
 ```
 
 ## Actions
@@ -46,8 +46,8 @@ The immediate reward is:
 R(s, a) = inspection_reward * priority[a] - travel_cost_per_m * travel_distance(s, a)
 ```
 
-Dropped goals receive an implicit low-battery penalty in the resource-aware solver so the policy
-prefers feasible inspections but does not invent impossible travel.
+Goals that a plan leaves out cost a fixed penalty each at the end of the plan, so the solver prefers
+feasible goals but does not invent impossible travel.
 
 ## Value Iteration
 
@@ -74,6 +74,10 @@ For each action:
 travel_m = distance(pos, action)
 travel_s = travel_m / nominal_speed + service_time
 ```
+
+`travel_m` is the straight-line distance. `nominal_speed` is 0.8 m/s: the straight-line distance
+that missions covered per second of driving on seeds 200 to 299, including braking and turning.
+The earlier value of 1.0 m/s promised more than the rover could do.
 
 If feasible, the planner creates a new label for the next mask, position, and exact remaining
 resources. A candidate label is discarded when an existing label at the same state has greater or

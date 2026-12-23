@@ -30,20 +30,21 @@ terrascout-demo --pose-source slam
 terrascout-demo --pose-source truth
 terrascout-demo --rows 30 --max-goals 10 --battery-budget-m 700 --daylight-budget-s 900
 terrascout-demo --scenario scenarios/default_orchard.json
+terrascout-demo --max-steps 400
 python -m pytest
 python -m pytest -m performance --no-cov
 ```
 
-`truth` is an explicit diagnostic baseline. The geometric Hybrid A* option can fall back to grid A*. It does not guarantee final heading or bounded curvature throughout the returned path.
+The daylight budget limits a mission's length. `--max-steps` stops it earlier. `truth` is an explicit diagnostic baseline. The geometric Hybrid A* option can fall back to grid A*. It does not guarantee final heading or bounded curvature throughout the returned path.
 
 ## Implemented behavior
 
 * A differential drive simulator applies wheel saturation and slip, with circular rover and obstacle footprints.
 * A particle filter and EKF SLAM consume local observations and motion estimates from simulated encoders and IMU yaw rate. The selected estimator drives navigation and supplies the reported navigation error.
 * The tracker and landmark mapper receive the same local observation frame transformed through the selected navigation pose.
-* Grid A* rejects blocked routes and diagonal corner cutting. Both planners validate intermediate segments, endpoint connections, obstacle inflation, and orchard boundaries.
-* The follower turns before translating and checks its lookahead against the known map. The command supervisor slows or stops for perceived workers and rejects missing or stale observation metadata.
-* Workers move independently of the rover. Their random motion stream is separate from sensor sampling. An optional cooperative worker model remains available for separate experiments but is not used by missions.
+* Grid A* rejects blocked routes and diagonal corner cutting, and repeats a failed search on a finer grid. Both planners validate intermediate segments, endpoint connections, obstacle inflation, and orchard boundaries.
+* The follower looks up to 1.5 m ahead along the route, checks that shortcut against the known map, and turns on the spot only for large heading errors. The command supervisor slows for perceived workers, stops near them, and backs away from a worker who keeps coming if the known map leaves room. It rejects missing or stale observation metadata.
+* Workers move independently of the rover and bounce off trunks and boundaries. Their random motion stream is separate from sensor sampling. An optional cooperative worker model remains available for separate experiments but is not used by missions.
 * An evaluator checks swept rover motion against trees, moving workers, and boundaries. Contact terminates the mission and is reported by obstacle type.
 * The scheduler predicts feasible goal subsets. Execution separately enforces distance, daylight, and modeled energy limits. Service requires two simulated seconds at a goal.
 
@@ -57,13 +58,14 @@ Recorded simulation results. See the protocol and limitations below.
 | Experiment | Measured result |
 | --- | --- |
 | Default mission (particle) | 100% requested goals serviced; 0 contacts |
-| Default suite, 5 seeds | 74% mean requested goal completion; 1 contacts |
-| 30 row priority trials | 19/20 runs completed all goals; 3/10 minimum completed goals; 1 contacts across 20 runs |
-| Moving mission localization | 0.064 m mean selected pose error |
-| Static relocalization, 10 poses | 0.023 m p95 final position error |
+| Default suite, 100 seeds | 99 runs serviced every goal; 1 ended in contact (0 with a tree); 99% mean requested goal completion; 98 s median time of a completed run |
+| 30 row priority trials | 20/20 runs completed all goals; 10/10 minimum completed goals; 0 contacts across 20 runs |
+| Moving mission localization, 30 rows | 0.087 m mean selected pose error |
+| Static relocalization near the orchard edge, 10 poses | 0.022 m p95 final position error |
+| Static relocalization in the middle of a large orchard | 44/60 poses within 0.25 m; largest error 11.3 m |
 | Constant velocity tracking, 100 scenes | 0.037 m mean matched prediction error; 100% ID continuity |
-| Standalone EKF SLAM traversal | 0.076 m mean final pose error; 0.209 m mean map error |
-| Planner geometry comparison | 0.0% Hybrid A* heading change reduction; budget met solve time (mean <=250 ms) |
+| Standalone EKF SLAM traversal, 10 seeds | 0.12 m mean pose error on the way, 0.03 m at the end; 0.08 m mean map error; 47 m at the end without landmark updates |
+| Planner comparison, 200 routes | 123 found by Hybrid A* itself, 77 by its grid fallback; 15.5% heading change reduction where Hybrid A* found the route; budget met solve time (mean <=1 s) |
 | Resource schedule versus exact oracle | 0.000% maximum objective gap |
 <!-- TERRASCOUT_KPI_END -->
 
@@ -76,15 +78,15 @@ Recorded simulation results. See the protocol and limitations below.
 | Contacts | Continuous segment checks within each simulator tick, using a 0.45 m rover radius, 0.18 m tree radius, and each worker's body radius. `collisions` counts contact entries; `collision_frames` counts ticks with contact. |
 | Worker clearance | Minimum actual swept separation between body surfaces. A negative value means overlap; no workers produces JSON `null`. It is evaluated independently of sensor visibility. |
 | Navigation error | Mean position error of the selected pose source against simulator truth. Particle and SLAM errors are also reported separately. Benchmark summaries average the per run means. Truth mode correctly reports zero selected pose error. |
-| Resources | `battery_remaining_m` and `daylight_remaining_s` derive from executed motion and elapsed time. Fields prefixed `forecast_` are scheduler predictions based on straight line travel. There is no guaranteed return to a charger. |
-| Static localization | Ten stationary poses, a perturbed prior, exact landmark map, scan matching, and five fresh observation frames. The final position p95 is not a moving mission accuracy guarantee. |
+| Resources | `battery_remaining_m` and `daylight_remaining_s` derive from the simulator's true motion and elapsed time, not from the rover's own estimate. Fields prefixed `forecast_` are scheduler predictions based on straight line travel at 0.8 m/s. There is no guaranteed return to a charger. |
+| Static relocalization | Stationary poses, a prior up to 5 m and 30 degrees wrong, exact landmark map, scan matching, and five fresh observation frames with the mission's filter settings. Ten poses are near the edge of a small orchard and sixty in the middle of a large one, where a match shifted by one row or tree can look as good as the true one. Missions do not relocalize. |
 | Tracking | One hundred constant velocity scenes with ten workers. ID continuity penalizes missing established identities. Detection recall and matched prediction sample count accompany conditional prediction error. There is no occlusion or missed detection stress in this module benchmark. |
-| SLAM | A standalone 300 second traversal with ideal command odometry, known initial pose, 20 Hz control, and observations every 0.75 seconds. Mapping results are separate from mission navigation. |
-| Planning | Both planners use the same sum of geometric segment heading changes. This is not executed steering effort. Negative reduction means Hybrid A* performed worse. Failed paths have zero waypoints and must not be interpreted as fast successful plans. |
+| SLAM | A standalone drive of about 310 seconds through four aisles of a 12 by 30 tree orchard, with wheel slip, simulated encoders and gyro, a known initial pose, 20 Hz control, and observations every 0.75 seconds. The controller follows the true pose, so mapping results are separate from mission navigation. The drive must finish without touching a tree. `mean_nees` compares the error with the claimed uncertainty; 3 is ideal. |
+| Planning | Forty routes in each of five orchards, from random free poses to random row goals. `outcome` records whether Hybrid A* found the route itself or returned the grid route after its own search failed. Heading change is only compared where Hybrid A* found the route. Both planners use the same sum of geometric segment heading changes, which is not executed steering effort. Negative reduction means Hybrid A* performed worse. Failed paths have zero waypoints and must not be interpreted as fast successful plans. |
 | Scheduling | Comparison to an exact oracle for the same simplified straight line cost model. The exact search is capped at 12 candidate goals in missions; use `max_goals` for larger orchards. |
 | Timing | Wall time is machine dependent. The functional coverage run is separate from a 15 second local mission runtime guard. No real hardware control deadline has been measured. |
 
-The default benchmark uses seeds `2, 3, 5, 7, 11`. The larger experiment uses twenty seeds, thirty tree rows, ten requested priority goals, one independent worker, particle navigation, and explicit budgets. The stress suite also records truth and SLAM variants, including clear worker scenarios. The CSVs retain incomplete runs and collisions.
+The default suite uses seeds `0` to `99`. The settings of version 0.3.0 were tuned on seeds 200 to 299 and checked on seeds 100 to 199 before the published seeds were run again. The larger experiment uses twenty seeds, thirty tree rows, ten requested priority goals, one independent worker, particle navigation, and explicit budgets. The stress suite also records truth and SLAM variants, including clear worker scenarios. The CSVs retain incomplete runs and collisions.
 
 ## Sensor and map boundaries
 
@@ -92,7 +94,7 @@ The mission consumes synthetic labeled range and bearing centroids with noise, r
 
 Particle localization and planning use the generated, known tree map. The mission does not plan from the reconstructed SLAM map. Estimators start from a supplied initial pose or nearby prior. IMU and encoder samples are synthetic and have no physical calibration evidence. Synchronous simulation frames are marked fresh; hardware timestamp transport and driver watchdog integration remain unimplemented.
 
-A stopped rover can still be struck by an independent worker. This simulator records such failures; command slowing is not a certified human safety system. Charging is available as a standalone battery model operation; mission runs no longer recharge merely by passing a station.
+A stopped or retreating rover can still be struck by an independent worker, for example when a tree row blocks its way back. It cannot see a person in the 90 degree wedge behind it, also while it backs away. This simulator records such failures; command slowing and retreating are not a certified human safety system. Routes may pass between two trees of a row where the gap is wide enough. Charging is available as a standalone battery model operation; mission runs no longer recharge merely by passing a station.
 
 ## Architecture
 

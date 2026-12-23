@@ -22,7 +22,7 @@ The padding covers the space between grid cell centres. Continuous segment check
 
 ## Grid A*
 
-The search uses eight neighbors with unit cardinal cost and diagonal cost 1.414. A diagonal step is rejected if either adjacent orthogonal cell is blocked. The heuristic is Euclidean distance in cell units. Reconstructed paths retain direction changes and include exact, checked start and goal connections. An unsuccessful search returns an empty path.
+The search uses eight neighbors with unit cardinal cost and diagonal cost sqrt(2). The rounded value 1.414 made the Euclidean heuristic slightly larger than the true remaining cost on long diagonals. A diagonal step is rejected if either adjacent orthogonal cell is blocked. The heuristic is Euclidean distance in cell units. Reconstructed paths retain direction changes and include exact, checked start and goal connections. If the search finds no route, it is repeated on a 0.2 m grid. The padding shrinks with the cells, so the finer grid can open a passage that is wide enough for the rover but falls between coarse cell centres. The first goal of seeds 26, 125, and 127 needs this retry. Searching at 0.2 m from the beginning was tried on seeds 100 to 299 and gave longer missions and more worker contacts. If both searches fail, the path is empty.
 
 ## Hybrid A*
 
@@ -34,9 +34,11 @@ Primitive cost includes distance, a turn penalty, and a reverse penalty. The heu
 
 ## Execution and evaluation
 
-A missing path commands zero motion and triggers later retries. The follower turns before translating. Grid paths retain their sparse corners; lookahead is limited to dense Hybrid A* samples and requires additional clearance. A command guard checks proposed motion using the selected navigation estimate and known map. A separate evaluator uses simulated actual motion and physical body radii to report contact with trees, independently moving workers, or boundaries.
+A missing path commands zero motion and triggers later retries. Both planners' routes are followed in the same way. They are first sampled every 0.2 m. The follower aims at the farthest sample within 1.5 m whose straight connection keeps 0.15 m of additional clearance, and it turns on the spot only for heading errors above 0.3 rad. Before version 0.3.0 the lookahead was limited to Hybrid A* samples, and the rover stopped at every corner of a grid route. That was the main reason why missions ran out of time. A command guard checks proposed motion using the selected navigation estimate and known map. A separate evaluator uses simulated actual motion and physical body radii to report contact with trees, independently moving workers, or boundaries.
 
 ## Benchmark interpretation
+
+Each case starts at a random collision free pose of an 8 by 14 tree orchard and ends at a random row goal, with forty cases for each of five seeds. The `outcome` column names the method that produced the Hybrid A* route: its connector, its own search, or the grid fallback. A fallback route is the grid route, so the heading change comparison only uses the cases that Hybrid A* solved itself. The earlier benchmark had one case per orchard, all from the mission start, and all of them fell back.
 
 Both planners report the same sum of geometric segment heading changes, plus path length, waypoint count, and solve time. This is not measured actuator steering effort. Negative steering reduction is retained when Hybrid A* performs worse. A zero waypoint result is a planning failure, not a successful short route. Read the current README snapshot and retained CI CSVs for measured results.
 

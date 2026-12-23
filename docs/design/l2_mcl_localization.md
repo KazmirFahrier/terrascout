@@ -124,8 +124,15 @@ function update(detections, map):
 ## Acceptance Evidence
 
 The localization benchmark initializes from a `+/-5 m`, `+/-30 degree` pose prior and reports
-prior error, final pose error, and particle count. The current suite reaches p95 final pose error
-below 0.03 m with no more than 3000 particles.
+prior error, final pose error, and particle count. It uses the mission's filter settings: at most
+ten observations and a 0.10 m residual scale.
+
+The rover stands still in two layouts. Near the edge of a small orchard every pose is recovered.
+In the middle of a 30 by 14 tree orchard the rows repeat, so a match shifted by one row or by a
+tree or two can score as well as the true one. About one pose in four then ends several metres
+away, and the filter has no way to notice it. The benchmark keeps these failures in its results.
+
+Missions do not relocalize. They start from a pose prior within about 0.32 m and 5 degrees.
 
 ## References
 
